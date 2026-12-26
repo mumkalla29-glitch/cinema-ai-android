@@ -1,0 +1,21 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer film aperture ring -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#E8A838"
+        android:strokeWidth="4.5"
+        android:pathData="M54,30a24,24 0,1 1,0 48a24,24 0,1 1,0 -48z" />
+    <!-- Cinema play triangle -->
+    <path
+        android:fillColor="#F3F4F6"
+        android:pathData="M48,43 L66,54 L48,65 Z" />
+    <!-- Sprocket accents -->
+    <path android:fillColor="#E8A838" android:pathData="M24,30h7v5h-7z" />
+    <path android:fillColor="#E8A838" android:pathData="M24,73h7v5h-7z" />
+    <path android:fillColor="#E8A838" android:pathData="M77,30h7v5h-7z" />
+    <path android:fillColor="#E8A838" android:pathData="M77,73h7v5h-7z" />
+</vector>
