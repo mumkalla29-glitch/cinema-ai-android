@@ -888,7 +888,7 @@ object CinemaDirectorPlanner {
                             put("timestampMs", cue.timestampMs)
                             put("type", cue.sfxType)
                             put("label", cue.labelAr)
-                            put("gain", cue.gain)
+                            put("volume", cue.volume)
                         })
                     }
                 })
