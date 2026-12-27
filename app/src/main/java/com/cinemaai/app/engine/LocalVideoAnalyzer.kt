@@ -397,7 +397,7 @@ class LocalVideoAnalyzer {
         pacing: EditPacing
     ): List<HighlightWindow> {
         val dur = clip.durationMs
-        if (dur <= 3500L || stats.size < 2) {
+        if (dur <= 4200L || stats.size < 3) {
             return listOf(
                 HighlightWindow(
                     startMs = 0L,
@@ -409,37 +409,59 @@ class LocalVideoAnalyzer {
                 )
             )
         }
-        val windows = mutableListOf<HighlightWindow>()
-        val windowLenMs = (pacing.maxClipSec * 1000f).toLong().coerceIn(1800L, dur)
+        val windowLenMs = when {
+            dur >= 25_000L -> (pacing.maxClipSec * 1000f).toLong().coerceIn(2400L, 5200L)
+            dur >= 10_000L -> (pacing.maxClipSec * 1000f).toLong().coerceIn(2000L, (dur * 0.42f).toLong())
+            else -> (dur * 0.46f).toLong().coerceIn(1800L, 3800L)
+        }
+        val candidates = mutableListOf<HighlightWindow>()
         for (i in stats.indices) {
             val f = stats[i]
-            val delta = if (i > 0) signatureDiff(stats[i - 1].signature, f.signature) else 15f
+            val delta = if (i > 0) signatureDiff(stats[i - 1].signature, f.signature) else 12f
+            val sceneCut = i > 0 && delta >= 36f
             val lumaQ = (100f - abs(f.avgLuma - 128f) * 0.65f).coerceIn(20f, 100f)
             val sharpQ = (f.sharpness * 2.6f).coerceIn(20f, 100f)
             val faceBonus = if (f.faceCount > 0) 20f else 0f
-            val wScore = (lumaQ * 0.30f + sharpQ * 0.35f + delta.coerceAtMost(50f) * 0.7f + faceBonus).roundToInt().coerceIn(25, 99)
+            val cutBonus = if (sceneCut) 10f else 0f
+            val wScore = (lumaQ * 0.28f + sharpQ * 0.34f + delta.coerceAtMost(50f) * 0.65f + faceBonus + cutBonus).roundToInt().coerceIn(25, 99)
 
             val half = windowLenMs / 2
-            var s = (f.timestampMs - half).coerceIn(0L, (dur - windowLenMs).coerceAtLeast(0L))
+            val s = (f.timestampMs - half).coerceIn(0L, (dur - windowLenMs).coerceAtLeast(0L))
             val e = (s + windowLenMs).coerceAtMost(dur)
-            if (e - s >= 1200L) {
-                windows.add(
+            if (e - s >= 1400L) {
+                val reason = when {
+                    f.faceCount > 0 -> "لقطة وجوه وتفاعل بشري"
+                    sceneCut -> "مشهد مختلف مكتشف تلقائيًا"
+                    delta >= 26f -> "ذروة حركة وحيوية"
+                    f.skyBlueRatio > 0.22f || f.foliageGreenRatio > 0.18f -> "لقطة تأسيسية طبيعية واسعة"
+                    else -> "لحظة واضحة ومتوازنة الإضاءة"
+                }
+                candidates.add(
                     HighlightWindow(
                         startMs = s,
                         endMs = e,
                         score = wScore,
-                        reasonAr = when {
-                            f.faceCount > 0 -> "وجوه واضحة وتفاعل بشري"
-                            delta >= 26f -> "ذروة حركة وحيوية"
-                            else -> "إطار واضح ومتوازن الإضاءة"
-                        },
+                        reasonAr = reason,
                         motionPeakMs = f.timestampMs,
-                        slowMoWorthy = clip.fps >= 50 && delta >= 22f
+                        slowMoWorthy = clip.fps >= 50 && delta >= 20f
                     )
                 )
             }
         }
-        return windows.sortedByDescending { it.score }.take(3)
+        // Greedy NON-OVERLAPPING selection so every extracted window represents a genuinely distinct moment!
+        val minGapMs = (windowLenMs * 0.55f).toLong().coerceAtLeast(900L)
+        val picked = mutableListOf<HighlightWindow>()
+        for (cand in candidates.sortedByDescending { it.score }) {
+            val overlaps = picked.any { existing ->
+                val gap = maxOf(cand.startMs - existing.endMs, existing.startMs - cand.endMs)
+                gap < -400L || abs(cand.motionPeakMs - existing.motionPeakMs) < minGapMs
+            }
+            if (!overlaps) {
+                picked.add(cand)
+                if (picked.size >= 4) break
+            }
+        }
+        return picked.ifEmpty { candidates.sortedByDescending { it.score }.take(1) }
     }
 
     private fun analyzeFrame(frame: SampledFrame): FrameStats {

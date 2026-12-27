@@ -314,6 +314,24 @@ class AcademyStudyEngine(private val context: Context) {
             conflicts.add(MixConflictNote("ok", "تجانس سينمائي ممتاز بين الاختيارات الحالية.", "لا توجد تعارضات فنية ظاهرة."))
         }
 
+        val blendedAvgShot = if (pacingP != null && mix.pacingWeight > 0.05f) {
+            (pacingP.avgShotLengthSec * mix.pacingWeight + base.pacing.minClipSec * (1f - mix.pacingWeight)).coerceIn(1.3f, 7.2f)
+        } else 0f
+        val blendedTransDensity = if (transP != null && mix.transitionWeight > 0.05f) {
+            (transP.transitionDensity * mix.transitionWeight).coerceIn(0f, 0.80f)
+        } else -1f
+        val blendedPrefTrans = if (transP != null && mix.transitionWeight > 0.05f) transP.preferredTransitionId else null
+        val blendedZoom = if (motionP != null && mix.motionWeight > 0.05f) zoom else -1f
+        val activeMixLabel = buildList {
+            colorP?.let { add("لون:${it.school.shortLabelAr}") }
+            transP?.let { add("انتقال:${it.school.shortLabelAr}") }
+            pacingP?.let { add("إيقاع:${it.school.shortLabelAr}") }
+            storyP?.let { add("قصة:${it.school.shortLabelAr}") }
+            audioP?.let { add("صوت:${it.school.shortLabelAr}") }
+            motionP?.let { add("حركة:${it.school.shortLabelAr}") }
+            fxP?.let { add("مؤثرات:${it.school.shortLabelAr}") }
+        }.joinToString(" + ").ifBlank { "دمج مخصص" }
+
         val updatedSettings = base.copy(
             enableHollywoodEngine = true,
             style = style,
@@ -322,12 +340,21 @@ class AcademyStudyEngine(private val context: Context) {
             transitionIntensity = transInt,
             enableTransitions = transInt != TransitionIntensity.NONE,
             musicTrack = musicTrack,
+            musicExplicitlyPinned = false,
             zoomIntensity = zoom,
             enableCameraMotion = zoom > 0.04f,
             enableCinemaBars = bars,
             smartHook = smartHook,
             enableColorGrading = true,
-            shaderFx = base.shaderFx.copy(halationAmount = halation, bloomAmount = bloom)
+            shaderFx = base.shaderFx.copy(halationAmount = halation, bloomAmount = bloom),
+            activeDnaLabel = "دمج الأساليب: $activeMixLabel",
+            activeMixStyleSummary = activeMixLabel,
+            activeMixAvgShotSec = blendedAvgShot,
+            activeMixTransitionDensity = blendedTransDensity,
+            activeMixPreferredTransId = blendedPrefTrans,
+            activeMixZoomTendency = blendedZoom,
+            activeMixMusicId = if (audioP != null && mix.audioWeight > 0.05f) musicTrack.id else null,
+            activeMixSilenceBreath = audioP?.usesSilenceBreath ?: storyP?.usesSilenceBreath ?: false
         )
         val summary = "الأسلوب المدمج: ${style.labelAr} • ${pacing.labelAr} • انتقالات: ${transInt.labelAr} • موسيقى: ${musicTrack.labelAr} • زوم ${(zoom * 100).toInt()}%"
         return updatedSettings to MixPreviewSummary(style, pacing, transInt, musicTrack, zoom, halation, bloom, bars, smartHook, conflicts, summary)

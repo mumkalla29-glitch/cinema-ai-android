@@ -449,9 +449,36 @@ class GeminiDirectorClient {
             next = next.copy(musicTrack = BuiltinMusicTrack.RHYTHM_ONLY)
             changes.add("الموسيقى: إيقاعات بدون آلات لحنية")
         }
-        if (listOf("بداية أقوى", "بداية اقوى", "خطاف", "أول ثلاث", "اول ثلاث", "hook").any { lower.contains(it) }) {
-            next = next.copy(smartHook = true)
-            changes.add("Smart Hook: تفعيل أقوى بداية في أول 3 ثوانٍ")
+        if (listOf("استخدم موسيقى واحدة", "موسيقى موحدة", "موسيقى واحدة للفيلم", "وحد الموسيقى", "وحّد الموسيقى").any { lower.contains(it) }) {
+            val chosen = if (current.musicTrack == BuiltinMusicTrack.NONE) BuiltinMusicTrack.EPIC_HORIZON else current.musicTrack
+            next = next.copy(musicTrack = chosen, musicExplicitlyPinned = true, enableBeatSync = true)
+            changes.add("توحيد الموسيقى المستمرة للفيلم كاملًا (${chosen.labelAr})")
+        }
+        if (listOf("احذف اللقطات الضعيفة", "ازل اللقطات الضعيفة", "أزل اللقطات الضعيفة", "اختر الأفضل فقط", "اللقطات الضعيفة").any { lower.contains(it) }) {
+            val nextRet = (current.retentionPercent - 20).coerceIn(50, 75)
+            next = next.copy(retentionPercent = nextRet)
+            changes.add("تشديد تصفية اللقطات الضعيفة (الاحتفاظ بأفضل ${nextRet}%)")
+        }
+        if (listOf("أعد ترتيب المشاهد", "اعد ترتيب المشاهد", "رتب المشاهد", "رتّب المشاهد", "ترتيب سينمائي").any { lower.contains(it) }) {
+            next = next.copy(preserveChronology = false, smartHook = true, enableMultiShotSplitting = true)
+            changes.add("إعادة ترتيب المشاهد تلقائيًا حسب القصة وتقطيع اللقطات الطويلة")
+        }
+        if (listOf("النهاية أكثر تأثير", "النهاية اكثر تاثير", "خاتمة مؤثرة", "نهاية مؤثرة").any { lower.contains(it) }) {
+            next = next.copy(enableSpeedEffects = true, enableFilmLook = true, enableCinemaBars = true)
+            changes.add("تعزيز الخاتمة بتبطيء ناعم وتلاشٍ سينمائي")
+        }
+        if (listOf("استخدم البصمة الإخراجية", "البصمة الإخراجية المحفوظة", "بصمتي الإخراجية", "بصمتي المحفوظة").any { lower.contains(it) }) {
+            return CommandParseResult(
+                updatedSettings = current,
+                summaryAr = "جارٍ استدعاء بصمتك الإخراجية المحفوظة وتطبيقها فعليًا...",
+                appliedBy = "local_nlp",
+                action = CommandIntentAction.APPLY_SAVED_DNA,
+                changesAr = listOf("تطبيق البصمة الإخراجية المحفوظة")
+            )
+        }
+        if (listOf("بداية أقوى", "بداية اقوى", "أكثر تشويق", "اكثر تشويق", "خطاف", "أول ثلاث", "اول ثلاث", "hook").any { lower.contains(it) }) {
+            next = next.copy(smartHook = true, preserveChronology = false)
+            changes.add("Smart Hook: تقديم أقوى لحظة مشوّقة في افتتاحية الفيلم")
         }
         if (listOf("صوت الشباب", "ضحكات", "حوار", "الصوت الأصلي", "الصوت الاصلي", "كلام").any { lower.contains(it) }) {
             next = next.copy(keepOriginalAudio = true, originalVolume = 0.85f, musicVolume = 0.42f, enableAudioDucking = true)

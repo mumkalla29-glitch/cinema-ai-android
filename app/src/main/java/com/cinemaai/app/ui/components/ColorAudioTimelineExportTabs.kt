@@ -533,6 +533,22 @@ fun ExportAndProfileStudioTab(
                         StatBox("${res.width}×${res.height}", "الدقة", Modifier.weight(1f))
                         StatBox(formatBytes(res.sizeBytes), "الحجم", Modifier.weight(1f))
                     }
+                    res.verificationReport?.let { ver ->
+                        Box(
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                .background((if (ver.verified) CinemaSuccess else CinemaWarning).copy(alpha = 0.14f))
+                                .padding(9.dp)
+                        ) {
+                            Text(ver.summaryAr, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = if (ver.verified) CinemaSuccess else CinemaWarning)
+                        }
+                    }
+                    Text(
+                        "البصمة المنفَّذة: ${res.plan.appliedDnaLabelAr} • إعادة ترتيب ذكية: ${if (res.plan.reorderedFromImport) "نعم ✓" else "متسلسل"} • لقطات فرعية مستخرجة: +${res.plan.multiShotCount} • الموسيقى: ${res.plan.musicLoopModeAr} • EDL: #${res.plan.edlHash}",
+                        fontSize = 10.sp, color = CinemaAccentBright, lineHeight = 14.sp
+                    )
+                    if (res.plan.appliedAcademySourcesAr.isNotEmpty()) {
+                        Text("مراجع المدرسة المطبَّقة: ${res.plan.appliedAcademySourcesAr.joinToString(" • ")}", fontSize = 10.sp, color = CinemaSuccess)
+                    }
                     Text(res.plan.privacyNoteAr, fontSize = 11.sp, color = CinemaSuccess)
                     Text(res.plan.directorSummaryAr, fontSize = 11.sp, color = CinemaMuted)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {

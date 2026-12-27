@@ -572,7 +572,11 @@ data class ClipEditDecision(
     val audioBridgeAr: String = "",
     val transitionReasonAr: String = "قطع مباشر أنظف سينمائيًا",
     val emotionalBeatAr: String = "تصاعد",
-    val musicSegmentGain: Float = 1.0f
+    val musicSegmentGain: Float = 1.0f,
+    // v7.0 Executable EDL exact timeline positions & multi-shot source index
+    val timelineStartMs: Long = 0L,
+    val timelineEndMs: Long = 0L,
+    val subShotIndex: Int = 1
 ) {
     val effectiveDurationMs: Long
         get() = ((trimEndMs - trimStartMs) / speed.coerceAtLeast(0.45f)).toLong().coerceAtLeast(450L)
@@ -693,7 +697,15 @@ data class EditPlan(
     // v4.0 Hollywood AI Director Engine
     val shaderFx: AdvancedShaderFxConfig = AdvancedShaderFxConfig(),
     val hollywoodReport: HollywoodProductionReport? = null,
-    val comparisonReport: EngineComparisonReport? = null
+    val comparisonReport: EngineComparisonReport? = null,
+    // v7.0 Executable EDL Proof & Unified Music / DNA / Multi-Shot Metadata
+    val appliedDnaLabelAr: String = "المخرج الذكي التلقائي",
+    val appliedAcademySourcesAr: List<String> = emptyList(),
+    val reorderedFromImport: Boolean = false,
+    val multiShotCount: Int = 0,
+    val musicContinuous: Boolean = true,
+    val musicLoopModeAr: String = "مقطوعة موحدة مستمرة",
+    val edlHash: String = ""
 ) {
     val totalDurationMs: Long
         get() = clips.sumOf { it.effectiveDurationMs }
@@ -726,8 +738,8 @@ data class ProjectSettings(
     val pacing: EditPacing = EditPacing.BALANCED,
     val targetDurationSec: Int = 0, // 0 = auto
     val retentionPercent: Int = 85, // 40..100% Smart Highlights retention
-    val smartHook: Boolean = false,
-    val preserveChronology: Boolean = true,
+    val smartHook: Boolean = true, // v7.0: Content-driven hook by default (no blind 1->2->3!)
+    val preserveChronology: Boolean = false, // v7.0: Reorder by story arc by default unless Wedding/user pins it
     val musicTrack: BuiltinMusicTrack = BuiltinMusicTrack.EPIC_HORIZON,
     val musicUriString: String? = null,
     val musicTitle: String? = null,
@@ -756,7 +768,7 @@ data class ProjectSettings(
     val versionPreset: ExportVersionPreset = ExportVersionPreset.MAIN_DIRECTOR,
     val titleOverlay: TitleOverlayConfig = TitleOverlayConfig(),
     val referenceProfile: ReferenceVideoProfile? = null,
-    // v4.0 Hollywood Director preferences
+    // v4.0 Hollywood Director preferences (now 100% persisted in ProjectRepository!)
     val enableHollywoodEngine: Boolean = true,
     val globalTemplateId: String? = null,
     val preferredVisionId: String? = null,
@@ -764,7 +776,19 @@ data class ProjectSettings(
     val qualityTier: HollywoodQualityTier = HollywoodQualityTier.PRO,
     val creativeScriptAr: String = "",
     val shaderFx: AdvancedShaderFxConfig = AdvancedShaderFxConfig(),
-    val surpriseSeed: Int = 0
+    val surpriseSeed: Int = 0,
+    // v7.0 Real Wired DNA / Academy / Mix / Multi-Shot Execution Params
+    val enableMultiShotSplitting: Boolean = true,
+    val musicExplicitlyPinned: Boolean = false,
+    val activeDnaLabel: String? = null,
+    val activeSchoolId: String? = null,
+    val activeMixStyleSummary: String? = null,
+    val activeMixAvgShotSec: Float = 0f,
+    val activeMixTransitionDensity: Float = -1f,
+    val activeMixPreferredTransId: String? = null,
+    val activeMixZoomTendency: Float = -1f,
+    val activeMixMusicId: String? = null,
+    val activeMixSilenceBreath: Boolean = false
 )
 
 data class ProjectMeta(
@@ -775,6 +799,17 @@ data class ProjectMeta(
     val modeLabelAr: String
 )
 
+data class ExportVerificationReport(
+    val verified: Boolean,
+    val actualDurationMs: Long,
+    val expectedDurationMs: Long,
+    val durationDeltaMs: Long,
+    val hasAudioTrack: Boolean,
+    val actualWidth: Int,
+    val actualHeight: Int,
+    val summaryAr: String
+)
+
 data class ExportResult(
     val galleryUriString: String,
     val fileName: String,
@@ -783,7 +818,8 @@ data class ExportResult(
     val width: Int,
     val height: Int,
     val isProxy: Boolean = false,
-    val plan: EditPlan
+    val plan: EditPlan,
+    val verificationReport: ExportVerificationReport? = null
 )
 
 enum class CommandIntentAction {
@@ -792,6 +828,7 @@ enum class CommandIntentAction {
     REDO,
     RESTORE_PREV_COLORS,
     RESTORE_PREV_MUSIC,
+    APPLY_SAVED_DNA,
     CLARIFY
 }
 

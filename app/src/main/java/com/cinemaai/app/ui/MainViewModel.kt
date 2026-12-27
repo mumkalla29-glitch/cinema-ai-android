@@ -453,7 +453,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     musicTrack = BuiltinMusicTrack.CUSTOM,
                     musicUriString = uri.toString(),
                     musicTitle = name,
-                    musicLicenseAr = "ملف مستورد من جهاز المستخدم"
+                    musicLicenseAr = "ملف مستورد من جهاز المستخدم",
+                    musicExplicitlyPinned = true
                 )
             )
             analyzeSelectedMusicInBackground(BuiltinMusicTrack.CUSTOM, uri.toString())
@@ -467,7 +468,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 musicTrack = BuiltinMusicTrack.CUSTOM,
                 musicUriString = item.streamUrl,
                 musicTitle = "${item.title} — ${item.artist}",
-                musicLicenseAr = "${item.source}: ${item.licenseLabel}"
+                musicLicenseAr = "${item.source}: ${item.licenseLabel}",
+                musicExplicitlyPinned = true
             )
         )
         _toastMessage.value = "تم اختيار «${item.title}» (${item.licenseLabel})"
@@ -479,7 +481,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 musicTrack = track,
                 musicUriString = null,
                 musicTitle = track.labelAr,
-                musicLicenseAr = track.licenseInfoAr
+                musicLicenseAr = track.licenseInfoAr,
+                musicExplicitlyPinned = true
             )
         )
         analyzeSelectedMusicInBackground(track, null)
@@ -575,6 +578,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             when (result.action) {
                 CommandIntentAction.UNDO -> { undoLastCommand(); return@launch }
                 CommandIntentAction.REDO -> { redoLastCommand(); return@launch }
+                CommandIntentAction.APPLY_SAVED_DNA -> {
+                    val firstDna = _dnaProfiles.value.firstOrNull()
+                    if (firstDna != null) applyDnaProfile(firstDna) else applyUserStyleProfile()
+                    return@launch
+                }
                 CommandIntentAction.CLARIFY -> {
                     _pendingCommandProposal.value = PendingCommandProposal(
                         commandText = text,
@@ -967,10 +975,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 cached
             } else {
                 withContext(Dispatchers.IO) {
+                    val sampleCount = when {
+                        clip.durationMs <= 10_000L -> 8
+                        clip.durationMs <= 30_000L -> 14
+                        clip.durationMs <= 90_000L -> 20
+                        else -> 26
+                    }
                     val frames = inspector.sampleFramesForAnalysis(
                         Uri.parse(clip.uriString),
                         clip.durationMs,
-                        count = 7,
+                        count = sampleCount,
                         maxEdge = 320
                     )
                     try {
@@ -1098,9 +1112,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 preferredVisionId = template.vision.id,
                 style = CinematicStyle.fromId(template.styleId),
                 musicTrack = music,
+                musicExplicitlyPinned = false,
                 pacing = template.pacing,
                 enableCinemaBars = template.bars,
-                surpriseSeed = 0
+                surpriseSeed = 0,
+                activeDnaLabel = "قالب: ${template.labelAr}",
+                activeMixAvgShotSec = 0f,
+                activeMixTransitionDensity = template.transitionDensity,
+                activeMixPreferredTransId = null,
+                activeMixZoomTendency = -1f,
+                activeMixMusicId = music.id
             )
         )
         analyzeSelectedMusicInBackground(music, null)
@@ -1201,6 +1222,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun applyDnaProfile(dna: CinematicDnaProfile) {
         val music = BuiltinMusicTrack.fromId(dna.musicId)
+        val ti = TransitionIntensity.fromId(dna.transitionIntensity)
         updateSettings(
             _settings.value.copy(
                 enableHollywoodEngine = true,
@@ -1208,16 +1230,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 preferredVisionId = dna.visionId,
                 style = CinematicStyle.fromId(dna.styleId),
                 musicTrack = music,
+                musicExplicitlyPinned = false,
                 pacing = EditPacing.entries.firstOrNull { it.id == dna.pacingId } ?: EditPacing.BALANCED,
                 zoomIntensity = dna.zoomIntensity,
-                transitionIntensity = TransitionIntensity.fromId(dna.transitionIntensity),
+                transitionIntensity = ti,
                 enableCinemaBars = dna.cinemaBars,
-                shaderFx = _settings.value.shaderFx.copy(halationAmount = dna.halation, bloomAmount = dna.bloom)
+                shaderFx = _settings.value.shaderFx.copy(halationAmount = dna.halation, bloomAmount = dna.bloom),
+                activeDnaLabel = "بصمة: ${dna.category.labelAr}",
+                activeMixAvgShotSec = 0f,
+                activeMixTransitionDensity = if (ti == TransitionIntensity.AUTO) -1f else ti.factor,
+                activeMixZoomTendency = dna.zoomIntensity,
+                activeMixMusicId = music.id
             )
         )
         analyzeSelectedMusicInBackground(music, null)
         rebuildPlanIfAnalyzed()
-        _toastMessage.value = "تم تطبيق «${dna.category.labelAr}»!"
+        _toastMessage.value = "تم تطبيق «${dna.category.labelAr}» فعليًا على المحرك!"
     }
 
     fun deleteDnaProfile(category: DnaCategory) {
@@ -1426,6 +1454,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             p.transitionDensity <= 0.35f -> TransitionIntensity.MEDIUM
             else -> TransitionIntensity.STRONG
         }
+        val recMusic = when {
+            p.estimatedBpm >= 118 -> BuiltinMusicTrack.ADVENTURE_DRIVE
+            p.school == CinemaSchool.WEDDING -> BuiltinMusicTrack.WEDDING_ROMANCE
+            p.school == CinemaSchool.NATURE || p.school == CinemaSchool.TRAVEL -> BuiltinMusicTrack.NATURE_SERENE
+            p.estimatedBpm <= 82 -> BuiltinMusicTrack.GOLDEN_DRAMA
+            else -> BuiltinMusicTrack.EPIC_HORIZON
+        }
         updateSettings(
             _settings.value.copy(
                 enableHollywoodEngine = true,
@@ -1433,11 +1468,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 pacing = pacing,
                 transitionIntensity = ti,
                 zoomIntensity = p.zoomTendency.coerceIn(0f, 0.85f),
-                smartHook = p.hookStrength >= 82
+                smartHook = p.hookStrength >= 75,
+                musicTrack = recMusic,
+                musicExplicitlyPinned = false,
+                activeDnaLabel = "مرجع ${ref.school.shortLabelAr}: ${ref.cleanTitleAr}",
+                activeSchoolId = ref.school.id,
+                activeMixAvgShotSec = p.avgShotLengthSec,
+                activeMixTransitionDensity = p.transitionDensity,
+                activeMixPreferredTransId = p.preferredTransitionId,
+                activeMixZoomTendency = p.zoomTendency,
+                activeMixMusicId = recMusic.id,
+                activeMixSilenceBreath = p.usesSilenceBreath
             )
         )
+        analyzeSelectedMusicInBackground(recMusic, null)
         rebuildPlanIfAnalyzed()
-        _toastMessage.value = "تم استدعاء بصمة «${ref.cleanTitleAr}» وتطبيقها على المشروع!"
+        _toastMessage.value = "تم استدعاء بصمة «${ref.cleanTitleAr}» وتطبيقها بالكامل على المحرك!"
     }
 
     fun applyAcademySchoolBest(school: CinemaSchool) {

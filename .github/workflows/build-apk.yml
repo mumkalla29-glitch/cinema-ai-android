@@ -38,23 +38,23 @@ jobs:
       - name: Build Debug APK
         run: |
           gradle assembleDebug --no-daemon --stacktrace
-          cp app/build/outputs/apk/debug/app-debug.apk CINEMA-AI-v6.0.0.apk
+          cp app/build/outputs/apk/debug/app-debug.apk CINEMA-AI-v7.0.0.apk
 
       - name: Publish Direct APK Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view v6.0.0 >/dev/null 2>&1; then
-            gh release upload v6.0.0 CINEMA-AI-v6.0.0.apk --clobber
+          if gh release view v7.0.0 >/dev/null 2>&1; then
+            gh release upload v7.0.0 CINEMA-AI-v7.0.0.apk --clobber
           else
-            gh release create v6.0.0 CINEMA-AI-v6.0.0.apk \
-              --title "CINEMA AI Studio v6.0.0 — SQLite Brain, 7-Slot Mixer & Conversational Assistant" \
-              --notes "تحويل AI FILM ACADEMY وMY DIRECTOR'S BRAIN إلى قاعدة بيانات SQLite حقيقية (مع ربط كل قاعدة بمصدرها بـ ON DELETE CASCADE + عدادات COUNT(*) حقيقية + بحث LIKE + صفحة تفاصيل لكل فيلم ولكل مدرسة + 6 مراحل تحليل مستقلة + تقرير الجاهزية + 32 ملف .CUBE حقيقي مدمج بمعاينة بكسلية قبل/بعد + إصلاح أسماء المدارس المختصرة بدون قص)، وترقية Mix Cinematic Styles إلى 7 عناصر مستقلة (0–100% + تلقائي + مقارنة 3 طرق + كشف التعارضات وAI Optimization + حفظ Cinematic Presets)، وتطوير مساعد المخرج العربي AI Director Assistant إلى مساعد محادثي حقيقي (قراءة السياق، تعديل مباشر بدون إعادة تحليل كاملة، تراجع/إعادة، استعادة الألوان والموسيقى السابقة، أسئلة توضيح للأوامر الغامضة، ومعاينة قبل التعديلات الكبيرة)."
+            gh release create v7.0.0 CINEMA-AI-v7.0.0.apk \
+              --title "CINEMA AI Studio v7.0.0 — Complete Cinematic Intelligence Engine Reconstruction" \
+              --notes "إعادة بناء جذرية لمحرك الإخراج والمونتاج: حفظ واستعادة جميع إعدادات Hollywood/DNA/Mix/ShaderFX، تغيير الافتراضي لترتيب القصة حسب المحتوى لا التسلسل، تقطيع الفيديو الطويل إلى عدة لقطات فرعية غير متداخلة مع منع التتابع من نفس المصدر، عيّنات إطارات متكيفة (8–26 إطارًا)، ربط فعلي كامل لبيانات DNA والمدرسة وMix (مدة اللقطة، كثافة ونوع الانتقالات، الزوم، الموسيقى، الصمت التشويقي)، إصلاح جذري لخطأ إعادة تشغيل الموسيقى عند 23.5ث باستخدام المدة الحقيقية للمسار، ترقية EDL v4.0 مع edlHash وإثبات التحقق الفعلي من MP4 بعد التصدير عبر MediaMetadataRetriever."
           fi
 
       - name: Upload CINEMA AI APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: CINEMA-AI-debug-apk
-          path: CINEMA-AI-v6.0.0.apk
+          path: CINEMA-AI-v7.0.0.apk
           if-no-files-found: error

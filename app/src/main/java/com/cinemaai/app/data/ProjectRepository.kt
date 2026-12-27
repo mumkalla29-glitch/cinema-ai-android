@@ -179,6 +179,33 @@ class ProjectRepository(context: Context) {
             put("allowGeminiAnalysis", settings.allowGeminiAnalysis)
             put("customPromptAr", settings.customPromptAr)
             put("versionPreset", settings.versionPreset.id)
+            // v4.0 + v7.0 persisted Hollywood / DNA / Academy / Mix / Multi-Shot fields
+            put("enableHollywoodEngine", settings.enableHollywoodEngine)
+            put("globalTemplateId", settings.globalTemplateId ?: JSONObject.NULL)
+            put("preferredVisionId", settings.preferredVisionId ?: JSONObject.NULL)
+            put("trailerDuration", settings.trailerDuration.id)
+            put("qualityTier", settings.qualityTier.id)
+            put("creativeScriptAr", settings.creativeScriptAr)
+            put("surpriseSeed", settings.surpriseSeed)
+            put("enableMultiShotSplitting", settings.enableMultiShotSplitting)
+            put("musicExplicitlyPinned", settings.musicExplicitlyPinned)
+            put("activeDnaLabel", settings.activeDnaLabel ?: JSONObject.NULL)
+            put("activeSchoolId", settings.activeSchoolId ?: JSONObject.NULL)
+            put("activeMixStyleSummary", settings.activeMixStyleSummary ?: JSONObject.NULL)
+            put("activeMixAvgShotSec", settings.activeMixAvgShotSec.toDouble())
+            put("activeMixTransitionDensity", settings.activeMixTransitionDensity.toDouble())
+            put("activeMixPreferredTransId", settings.activeMixPreferredTransId ?: JSONObject.NULL)
+            put("activeMixZoomTendency", settings.activeMixZoomTendency.toDouble())
+            put("activeMixMusicId", settings.activeMixMusicId ?: JSONObject.NULL)
+            put("activeMixSilenceBreath", settings.activeMixSilenceBreath)
+            put("shaderFx", JSONObject().apply {
+                put("grainAmount", settings.shaderFx.grainAmount.toDouble())
+                put("halationAmount", settings.shaderFx.halationAmount.toDouble())
+                put("bloomAmount", settings.shaderFx.bloomAmount.toDouble())
+                put("lensFlareAmount", settings.shaderFx.lensFlareAmount.toDouble())
+                put("dofSoftness", settings.shaderFx.dofSoftness.toDouble())
+                put("selectiveColorBoost", settings.shaderFx.selectiveColorBoost.toDouble())
+            })
             put("titleOverlay", JSONObject().apply {
                 put("enabled", settings.titleOverlay.enabled)
                 put("introTitle", settings.titleOverlay.introTitle)
@@ -199,6 +226,7 @@ class ProjectRepository(context: Context) {
         return try {
             val o = JSONObject(raw)
             val tObj = o.optJSONObject("titleOverlay")
+            val fxObj = o.optJSONObject("shaderFx")
             ProjectSettings(
                 productionMode = ProductionMode.fromId(o.optString("productionMode", "auto_director")),
                 controlLevel = ControlLevel.entries.firstOrNull { it.id == o.optString("controlLevel") } ?: ControlLevel.SMART_ASSIST,
@@ -212,8 +240,8 @@ class ProjectRepository(context: Context) {
                 pacing = EditPacing.entries.firstOrNull { it.id == o.optString("pacing") } ?: EditPacing.BALANCED,
                 targetDurationSec = o.optInt("targetDurationSec", 0),
                 retentionPercent = o.optInt("retentionPercent", 85).coerceIn(40, 100),
-                smartHook = o.optBoolean("smartHook", false),
-                preserveChronology = o.optBoolean("preserveChronology", true),
+                smartHook = o.optBoolean("smartHook", true),
+                preserveChronology = o.optBoolean("preserveChronology", false),
                 musicTrack = BuiltinMusicTrack.fromId(o.optString("musicTrack", "epic_horizon")),
                 musicUriString = if (o.isNull("musicUriString")) null else o.optString("musicUriString"),
                 musicTitle = if (o.isNull("musicTitle")) null else o.optString("musicTitle"),
@@ -250,7 +278,35 @@ class ProjectRepository(context: Context) {
                         introDurationSec = tObj.optDouble("introDurationSec", 3.0).toFloat(),
                         showDateOrLocationBadge = tObj.optBoolean("showDateOrLocationBadge", false)
                     )
-                } else TitleOverlayConfig()
+                } else TitleOverlayConfig(),
+                enableHollywoodEngine = o.optBoolean("enableHollywoodEngine", true),
+                globalTemplateId = if (o.isNull("globalTemplateId")) null else o.optString("globalTemplateId"),
+                preferredVisionId = if (o.isNull("preferredVisionId")) null else o.optString("preferredVisionId"),
+                trailerDuration = TrailerDurationChoice.entries.firstOrNull { it.id == o.optString("trailerDuration") } ?: TrailerDurationChoice.OFF,
+                qualityTier = HollywoodQualityTier.entries.firstOrNull { it.id == o.optString("qualityTier") } ?: HollywoodQualityTier.PRO,
+                creativeScriptAr = o.optString("creativeScriptAr", ""),
+                shaderFx = if (fxObj != null) {
+                    AdvancedShaderFxConfig(
+                        grainAmount = fxObj.optDouble("grainAmount", 0.04).toFloat(),
+                        halationAmount = fxObj.optDouble("halationAmount", 0.16).toFloat(),
+                        bloomAmount = fxObj.optDouble("bloomAmount", 0.12).toFloat(),
+                        lensFlareAmount = fxObj.optDouble("lensFlareAmount", 0.0).toFloat(),
+                        dofSoftness = fxObj.optDouble("dofSoftness", 0.0).toFloat(),
+                        selectiveColorBoost = fxObj.optDouble("selectiveColorBoost", 0.12).toFloat()
+                    )
+                } else AdvancedShaderFxConfig(),
+                surpriseSeed = o.optInt("surpriseSeed", 0),
+                enableMultiShotSplitting = o.optBoolean("enableMultiShotSplitting", true),
+                musicExplicitlyPinned = o.optBoolean("musicExplicitlyPinned", false),
+                activeDnaLabel = if (o.isNull("activeDnaLabel")) null else o.optString("activeDnaLabel"),
+                activeSchoolId = if (o.isNull("activeSchoolId")) null else o.optString("activeSchoolId"),
+                activeMixStyleSummary = if (o.isNull("activeMixStyleSummary")) null else o.optString("activeMixStyleSummary"),
+                activeMixAvgShotSec = o.optDouble("activeMixAvgShotSec", 0.0).toFloat(),
+                activeMixTransitionDensity = o.optDouble("activeMixTransitionDensity", -1.0).toFloat(),
+                activeMixPreferredTransId = if (o.isNull("activeMixPreferredTransId")) null else o.optString("activeMixPreferredTransId"),
+                activeMixZoomTendency = o.optDouble("activeMixZoomTendency", -1.0).toFloat(),
+                activeMixMusicId = if (o.isNull("activeMixMusicId")) null else o.optString("activeMixMusicId"),
+                activeMixSilenceBreath = o.optBoolean("activeMixSilenceBreath", false)
             )
         } catch (_: Exception) {
             ProjectSettings()

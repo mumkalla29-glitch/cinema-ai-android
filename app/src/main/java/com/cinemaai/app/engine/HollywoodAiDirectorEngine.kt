@@ -56,7 +56,7 @@ object HollywoodAiDirectorEngine {
         }.getOrNull()
 
         // Consult real SQLite Cinematic Memory (MY DIRECTOR'S BRAIN) for matching references
-        val targetSchoolId = when (settings.productionMode) {
+        val targetSchoolId = settings.activeSchoolId ?: when (settings.productionMode) {
             ProductionMode.WEDDING_EVENTS -> CinemaSchool.WEDDING.id
             ProductionMode.NATURE_TRAVEL -> CinemaSchool.NATURE.id
             ProductionMode.ADVENTURE_YOUTH -> CinemaSchool.ADVENTURE.id
@@ -73,7 +73,7 @@ object HollywoodAiDirectorEngine {
             matchedBrainProfiles.any { it.refId == r.sourceRefId }
         }
 
-        // Agent 1: Lead Director — propose 3+ Creative Visions & resolve template/vision
+        // Agent 1: Lead Director — propose 3+ Creative Visions & resolve template/vision/DNA/Academy
         val template = GlobalFilmTemplate.fromId(settings.globalTemplateId)
         val proposedVisions = proposeCreativeVisions(analyses, settings)
         val chosenVision = resolveVision(settings, template, proposedVisions)
@@ -92,16 +92,66 @@ object HollywoodAiDirectorEngine {
             settings.trailerDuration != TrailerDurationChoice.OFF -> EditPacing.DYNAMIC
             versionPreset.pacingOverride != null -> versionPreset.pacingOverride
             template != null -> template.pacing
+            settings.activeMixAvgShotSec > 0f -> when {
+                settings.activeMixAvgShotSec <= 2.4f -> EditPacing.DYNAMIC
+                settings.activeMixAvgShotSec >= 4.5f -> EditPacing.CALM
+                else -> EditPacing.BALANCED
+            }
             topBrainProfile != null && settings.pacing == EditPacing.BALANCED ->
                 EditPacing.entries.firstOrNull { it.id == topBrainProfile.pacingId } ?: settings.pacing
             else -> settings.pacing
         }
+
+        // REAL Quantitative DNA / Academy / Mix Parameters that actually alter the cut!
+        val effectiveAvgShotSec = when {
+            settings.activeMixAvgShotSec > 0.8f -> settings.activeMixAvgShotSec.coerceIn(1.2f, 7.5f)
+            topBrainProfile != null -> topBrainProfile.avgShotLengthSec.coerceIn(1.4f, 7.0f)
+            effectivePacing == EditPacing.DYNAMIC -> 2.4f
+            effectivePacing == EditPacing.CALM -> 5.2f
+            else -> 3.7f
+        }
+        val effectiveTransDensity = when {
+            settings.transitionIntensity == TransitionIntensity.NONE -> 0f
+            settings.activeMixTransitionDensity >= 0f -> settings.activeMixTransitionDensity.coerceIn(0f, 0.85f)
+            settings.transitionIntensity != TransitionIntensity.AUTO -> settings.transitionIntensity.factor
+            topBrainProfile != null -> topBrainProfile.transitionDensity.coerceIn(0.10f, 0.70f)
+            template != null -> template.transitionDensity
+            else -> 0.30f
+        }
+        val effectivePreferredTransId = settings.activeMixPreferredTransId ?: topBrainProfile?.preferredTransitionId
+        val effectiveZoomSlider = when {
+            settings.activeMixZoomTendency >= 0f -> settings.activeMixZoomTendency.coerceIn(0f, 1f)
+            topBrainProfile != null -> ((settings.zoomIntensity * 0.5f) + (topBrainProfile.zoomTendency * 0.5f)).coerceIn(0f, 1f)
+            else -> settings.zoomIntensity
+        }
+        val effectiveSilenceBreath = settings.activeMixSilenceBreath || (topBrainProfile?.usesSilenceBreath == true) || (settings.trailerDuration != TrailerDurationChoice.OFF)
+
+        // Unified Movie Music Resolver: ONLY locks user track if explicitly pinned or NONE/CUSTOM!
         val effectiveMusic = when {
-            settings.musicTrack != BuiltinMusicTrack.EPIC_HORIZON -> settings.musicTrack // respect explicit pick
+            settings.musicTrack == BuiltinMusicTrack.NONE -> BuiltinMusicTrack.NONE
+            settings.musicTrack == BuiltinMusicTrack.CUSTOM && !settings.musicUriString.isNullOrBlank() -> BuiltinMusicTrack.CUSTOM
+            settings.musicExplicitlyPinned -> settings.musicTrack
+            !settings.activeMixMusicId.isNullOrBlank() -> BuiltinMusicTrack.fromId(settings.activeMixMusicId)
             versionPreset.musicOverride != null -> versionPreset.musicOverride
             template != null -> BuiltinMusicTrack.fromId(template.musicId)
+            topBrainProfile != null -> when {
+                topBrainProfile.estimatedBpm >= 118 -> BuiltinMusicTrack.ADVENTURE_DRIVE
+                topBrainProfile.school == CinemaSchool.WEDDING -> BuiltinMusicTrack.WEDDING_ROMANCE
+                topBrainProfile.school == CinemaSchool.NATURE || topBrainProfile.school == CinemaSchool.TRAVEL -> BuiltinMusicTrack.NATURE_SERENE
+                topBrainProfile.estimatedBpm <= 82 -> BuiltinMusicTrack.GOLDEN_DRAMA
+                else -> BuiltinMusicTrack.EPIC_HORIZON
+            }
+            settings.musicTrack != BuiltinMusicTrack.EPIC_HORIZON -> settings.musicTrack
             else -> BuiltinMusicTrack.fromId(chosenVision.musicId)
         }
+
+        val activeDnaLabelAr = settings.activeDnaLabel
+            ?: settings.activeMixStyleSummary
+            ?: template?.labelAr
+            ?: topBrainProfile?.let { "مدرسة ${it.school.shortLabelAr}: ${it.title}" }
+            ?: "رؤية ${chosenVision.labelAr}"
+        val appliedAcademySources = matchedBrainProfiles.map { "${it.title} (${it.school.shortLabelAr})" }
+
         val effectiveTargetSec = when {
             settings.trailerDuration != TrailerDurationChoice.OFF -> settings.trailerDuration.seconds
             versionPreset.targetDurationSec > 0 -> versionPreset.targetDurationSec
@@ -120,17 +170,26 @@ object HollywoodAiDirectorEngine {
         val excludedLog = mutableListOf<Pair<Int, String>>()
         val keptClips = pruneDuplicatesAndLowValue(clips, analyses, iqList, settings, template, excludedLog)
 
-        // Agent 4: Story Writer — Emotional Arc + Narrative Order + Arabic Creative Script match
+        // v7.0 Real Multi-Shot Sub-Clip Extraction! (Long raw videos split into 2-3 distinct non-overlapping moments!)
+        val expandedSubShots = expandToSubShots(
+            keptClips = keptClips,
+            analyses = analyses,
+            heroIds = heroIds,
+            enableMultiShot = settings.enableMultiShotSplitting,
+            effectivePacing = effectivePacing
+        )
+        val multiShotCount = (expandedSubShots.size - keptClips.size).coerceAtLeast(0)
+
+        // Agent 4: Story Writer — Emotional Arc + Content-Driven Narrative Order + Non-Consecutive Interleaving
         val scriptMatches = matchArabicCreativeScript(settings.creativeScriptAr, keptClips, analyses)
         val preserveChronology = when {
             settings.trailerDuration != TrailerDurationChoice.OFF -> false
-            settings.productionMode == ProductionMode.WEDDING_EVENTS -> true
-            template == GlobalFilmTemplate.LUXURY_WEDDING -> true
-            versionPreset != ExportVersionPreset.MAIN_DIRECTOR -> versionPreset.preserveChronology
+            settings.productionMode == ProductionMode.WEDDING_EVENTS && !settings.smartHook -> true
+            template == GlobalFilmTemplate.LUXURY_WEDDING && !settings.smartHook -> true
             else -> settings.preserveChronology
         }
-        val sequencedClips = arrangeNarrativeSequence(
-            clips = keptClips,
+        val sequencedSubShots = arrangeSubShotNarrative(
+            subShots = expandedSubShots,
             analyses = analyses,
             iqList = iqList,
             heroIds = heroIds,
@@ -139,13 +198,13 @@ object HollywoodAiDirectorEngine {
             smartHook = settings.smartHook || versionPreset.smartHook || settings.trailerDuration != TrailerDurationChoice.OFF
         )
         val emotionalArc = buildEmotionalArc(
-            shotCount = sequencedClips.size,
+            shotCount = sequencedSubShots.size,
             isTrailer = settings.trailerDuration != TrailerDurationChoice.OFF,
             vision = chosenVision
         )
 
         // Fix #10: Compute project median color targets for TRUE inter-scene color matching!
-        val keptAnalyses = sequencedClips.mapNotNull { c -> analyses.firstOrNull { it.clipId == c.id } }
+        val keptAnalyses = keptClips.mapNotNull { c -> analyses.firstOrNull { it.clipId == c.id } }
         val medianLuma = medianFloat(keptAnalyses.map { it.avgBrightness.toFloat() }, 128f).coerceIn(88f, 168f)
         val medianSat = medianFloat(keptAnalyses.map { it.avgSaturation.toFloat() }, 44f).coerceIn(28f, 68f)
         val medianWarm = medianFloat(keptAnalyses.map { it.warmBias }, 6f).coerceIn(-8f, 20f)
@@ -163,13 +222,17 @@ object HollywoodAiDirectorEngine {
                 2 -> 1.12f // calmer breathing cut
                 else -> 1.0f
             }
-            val (decisions, links) = assembleDecisions(
-                sequencedClips = sequencedClips,
+            val (decisions, links) = assembleSubShotDecisions(
+                sequencedSubShots = sequencedSubShots,
                 analyses = analyses,
                 iqList = iqList,
                 heroIds = heroIds,
                 emotionalArc = emotionalArc,
                 effectivePacing = effectivePacing,
+                effectiveAvgShotSec = effectiveAvgShotSec,
+                effectiveTransDensity = effectiveTransDensity,
+                effectivePreferredTransId = effectivePreferredTransId,
+                effectiveZoomSlider = effectiveZoomSlider,
                 effectiveTargetSec = effectiveTargetSec,
                 pacingFactor = pacingFactor,
                 musicAnalysis = musicAnalysis,
@@ -191,7 +254,7 @@ object HollywoodAiDirectorEngine {
         }
 
         // Agent 11: Film Critic — 13-question self-review & bounded refinement rounds!
-        val (refinedDecisions, criticReport) = runCriticRefinementLoop(
+        val (rawRefined, criticReport) = runCriticRefinementLoop(
             initial = bestDecisions,
             clips = clips,
             analyses = analyses,
@@ -200,9 +263,19 @@ object HollywoodAiDirectorEngine {
             settings = settings,
             maxRounds = settings.qualityTier.maxRefineRounds
         )
+        // Compute exact cumulative executable EDL timelineStartMs / timelineEndMs!
+        var edlCursor = 0L
+        val refinedDecisions = rawRefined.mapIndexed { idx, d ->
+            val st = edlCursor
+            val en = st + d.effectiveDurationMs
+            edlCursor = en
+            d.copy(shotIndex = idx + 1, timelineStartMs = st, timelineEndMs = en)
+        }
+        val importOrderSeq = refinedDecisions.map { it.userOrder }
+        val reorderedFromImport = importOrderSeq.size >= 2 && importOrderSeq != importOrderSeq.sorted()
 
         // Agent 6 & 7: Music Director & Sound Engineer — build silence drop + SFX cues
-        val suspenseSilenceMs = computeSuspenseSilenceMs(refinedDecisions, settings.trailerDuration)
+        val suspenseSilenceMs = if (effectiveSilenceBreath) computeSuspenseSilenceMs(refinedDecisions, settings.trailerDuration) else null
         val sfxCues = buildHollywoodSfxCues(refinedDecisions, emotionalArc, suspenseSilenceMs, settings.sfxVolume)
 
         // Agent 10: Tailored optical shader FX (restrained by default, never distorted!)
@@ -318,7 +391,14 @@ object HollywoodAiDirectorEngine {
             ),
             excludedClips = excludedLog,
             shaderFx = tunedFx,
-            hollywoodReport = hollywoodReport
+            hollywoodReport = hollywoodReport,
+            appliedDnaLabelAr = activeDnaLabelAr,
+            appliedAcademySourcesAr = appliedAcademySources,
+            reorderedFromImport = reorderedFromImport,
+            multiShotCount = multiShotCount,
+            musicContinuous = effectiveMusic != BuiltinMusicTrack.NONE,
+            musicLoopModeAr = if (effectiveMusic == BuiltinMusicTrack.NONE) "بدون موسيقى" else "مقطوعة موحدة مستمرة (${effectiveMusic.labelAr})",
+            edlHash = Integer.toHexString(refinedDecisions.joinToString("|") { "${it.clipId}:${it.trimStartMs}-${it.trimEndMs}:${it.styleId}:${it.transitionKind.id}:${it.speed}" }.hashCode())
         )
 
         // Fix #12: Real side-by-side comparison vs v3.0 Baseline!
@@ -481,52 +561,123 @@ object HollywoodAiDirectorEngine {
         return finalKept.ifEmpty { listOfNotNull(clips.maxByOrNull { iqMap[it.id]?.weightedScore ?: 0 }) }
     }
 
-    private fun arrangeNarrativeSequence(
-        clips: List<ClipItem>,
+    private data class SubShotItem(
+        val clip: ClipItem,
+        val subShotIndex: Int,
+        val window: HighlightWindow?
+    )
+
+    /**
+     * v7.0 Real Multi-Shot Sub-Clip Extraction:
+     * Splits long raw videos (>= 6.5s) into 2–3 truly non-overlapping highlight moments
+     * so the editor can weave wide establishing, action, and close-up peak shots from ONE video
+     * into DIFFERENT narrative positions!
+     */
+    private fun expandToSubShots(
+        keptClips: List<ClipItem>,
+        analyses: List<ClipAnalysis>,
+        heroIds: Set<String>,
+        enableMultiShot: Boolean,
+        effectivePacing: EditPacing
+    ): List<SubShotItem> {
+        val analysisMap = analyses.associateBy { it.clipId }
+        val result = mutableListOf<SubShotItem>()
+        for (clip in keptClips) {
+            val wins = analysisMap[clip.id]?.highlightWindows.orEmpty()
+            val maxSub = when {
+                !enableMultiShot || clip.durationMs < 6500L -> 1
+                clip.durationMs >= 20_000L && effectivePacing == EditPacing.DYNAMIC -> 3
+                clip.durationMs >= 14_000L || clip.id in heroIds -> 2
+                else -> 2
+            }
+            if (wins.size >= 2 && maxSub >= 2) {
+                val chosen = wins.sortedByDescending { it.score }.take(maxSub)
+                    .sortedBy { it.startMs }
+                chosen.forEachIndexed { idx, w ->
+                    result.add(SubShotItem(clip, idx + 1, w))
+                }
+            } else {
+                result.add(SubShotItem(clip, 1, wins.maxByOrNull { it.score }))
+            }
+        }
+        return result
+    }
+
+    private fun arrangeSubShotNarrative(
+        subShots: List<SubShotItem>,
         analyses: List<ClipAnalysis>,
         iqList: List<CinematicIqBreakdown>,
         heroIds: Set<String>,
         scriptMatches: List<ScriptClauseMatch>,
         preserveChronology: Boolean,
         smartHook: Boolean
-    ): List<ClipItem> {
-        if (clips.size <= 2) return clips
+    ): List<SubShotItem> {
+        if (subShots.size <= 2) return subShots
 
         // If user wrote an explicit Arabic creative script, honor matched clip order first!
         val scriptOrders = scriptMatches.mapNotNull { it.matchedClipOrder }.distinct()
         if (scriptOrders.size >= 2) {
-            val ordered = scriptOrders.mapNotNull { ord -> clips.firstOrNull { it.userOrder == ord } }.toMutableList()
-            clips.forEach { if (it !in ordered) ordered.add(it) }
-            return ordered
+            val ordered = mutableListOf<SubShotItem>()
+            scriptOrders.forEach { ord ->
+                subShots.firstOrNull { it.clip.userOrder == ord && it !in ordered }?.let { ordered.add(it) }
+            }
+            subShots.forEach { if (it !in ordered) ordered.add(it) }
+            return interleaveSameSource(ordered)
         }
 
         val iqMap = iqList.associateBy { it.clipId }
-        if (preserveChronology && !smartHook) return clips
-
-        // Narrative arc: Opening/Hook → Establishing → Build → Calm → Climax (Hero!) → Outro
-        val pool = clips.toMutableList()
-        val opener = if (smartHook) {
-            pool.maxByOrNull { iqMap[it.id]?.viewerHook ?: 70 }
-        } else {
-            pool.maxByOrNull { iqMap[it.id]?.introSuitability ?: 70 }
+        if (preserveChronology && !smartHook) {
+            return subShots.sortedWith(compareBy({ it.clip.userOrder }, { it.subShotIndex }))
         }
-        val outro = pool.filter { it.id != opener?.id }.maxByOrNull { iqMap[it.id]?.outroSuitability ?: 70 }
-        val climaxHero = pool.filter { it.id != opener?.id && it.id != outro?.id && it.id in heroIds }
-            .maxByOrNull { iqMap[it.id]?.climaxSuitability ?: 70 }
-            ?: pool.filter { it.id != opener?.id && it.id != outro?.id }.maxByOrNull { iqMap[it.id]?.climaxSuitability ?: 70 }
 
-        val middle = pool.filter { it.id != opener?.id && it.id != outro?.id && it.id != climaxHero?.id }
-            .sortedBy { analyses.firstOrNull { a -> a.clipId == it.id }?.motionScore ?: 40 }
+        // Content-Driven Narrative Arc: Opener/Hook → Establishing → Build → Calm → Climax (Hero!) → Outro
+        val pool = subShots.toMutableList()
+        fun shotScore(s: SubShotItem, base: Int): Int = base + ((s.window?.score ?: 75) - 75)
 
-        val result = mutableListOf<ClipItem>()
-        opener?.let { result.add(it) }
+        val opener = if (smartHook) {
+            pool.maxByOrNull { shotScore(it, iqMap[it.clip.id]?.viewerHook ?: 70) }
+        } else {
+            pool.maxByOrNull { shotScore(it, iqMap[it.clip.id]?.introSuitability ?: 70) }
+        }
+        val outro = pool.filter { it !== opener && it.clip.id != opener?.clip?.id }
+            .maxByOrNull { shotScore(it, iqMap[it.clip.id]?.outroSuitability ?: 70) }
+            ?: pool.filter { it !== opener }.maxByOrNull { shotScore(it, iqMap[it.clip.id]?.outroSuitability ?: 70) }
+
+        val climaxHero = pool.filter { it !== opener && it !== outro && it.clip.id in heroIds }
+            .maxByOrNull { shotScore(it, iqMap[it.clip.id]?.climaxSuitability ?: 70) }
+            ?: pool.filter { it !== opener && it !== outro }.maxByOrNull { shotScore(it, iqMap[it.clip.id]?.climaxSuitability ?: 70) }
+
+        val middle = pool.filter { it !== opener && it !== outro && it !== climaxHero }
+            .sortedBy { s -> analyses.firstOrNull { a -> a.clipId == s.clip.id }?.motionScore ?: 40 }
+
+        val rawOrder = mutableListOf<SubShotItem>()
+        opener?.let { rawOrder.add(it) }
         val firstHalf = middle.take((middle.size + 1) / 2)
         val secondHalf = middle.drop(firstHalf.size)
-        result.addAll(firstHalf)
-        climaxHero?.let { result.add(it) }
-        result.addAll(secondHalf)
-        outro?.let { result.add(it) }
-        return result
+        rawOrder.addAll(firstHalf)
+        climaxHero?.let { rawOrder.add(it) }
+        rawOrder.addAll(secondHalf)
+        outro?.let { rawOrder.add(it) }
+        return interleaveSameSource(rawOrder)
+    }
+
+    /**
+     * Never place two sub-shots from the exact same source file back-to-back whenever another source exists!
+     */
+    private fun interleaveSameSource(shots: List<SubShotItem>): List<SubShotItem> {
+        if (shots.size <= 2) return shots
+        val out = shots.toMutableList()
+        for (i in 1 until out.size) {
+            if (out[i].clip.id == out[i - 1].clip.id) {
+                val swapIdx = ((i + 1) until out.size).firstOrNull { out[it].clip.id != out[i - 1].clip.id }
+                if (swapIdx != null) {
+                    val tmp = out[i]
+                    out[i] = out[swapIdx]
+                    out[swapIdx] = tmp
+                }
+            }
+        }
+        return out
     }
 
     private fun buildEmotionalArc(shotCount: Int, isTrailer: Boolean, vision: CreativeVisionType): List<EmotionalArcPoint> {
@@ -559,13 +710,17 @@ object HollywoodAiDirectorEngine {
         }
     }
 
-    private fun assembleDecisions(
-        sequencedClips: List<ClipItem>,
+    private fun assembleSubShotDecisions(
+        sequencedSubShots: List<SubShotItem>,
         analyses: List<ClipAnalysis>,
         iqList: List<CinematicIqBreakdown>,
         heroIds: Set<String>,
         emotionalArc: List<EmotionalArcPoint>,
         effectivePacing: EditPacing,
+        effectiveAvgShotSec: Float,
+        effectiveTransDensity: Float,
+        effectivePreferredTransId: String?,
+        effectiveZoomSlider: Float,
         effectiveTargetSec: Int,
         pacingFactor: Float,
         musicAnalysis: MusicAnalysis?,
@@ -582,16 +737,16 @@ object HollywoodAiDirectorEngine {
         val analysisMap = analyses.associateBy { it.clipId }
         val beats = (musicAnalysis?.downbeatTimestampsMs ?: emptyList()) + (musicAnalysis?.beatTimestampsMs ?: emptyList())
 
-        // Fix #2: Content-weighted duration weights (NOT equal splits!)
-        val rawWeights = sequencedClips.mapIndexed { idx, clip ->
-            val iq = iqMap[clip.id]?.weightedScore ?: 70
-            val a = analysisMap[clip.id]
-            val isHero = clip.id in heroIds
+        // Content-weighted duration weights honoring learned DNA/Academy avgShotSec!
+        val rawWeights = sequencedSubShots.mapIndexed { idx, sub ->
+            val iq = sub.window?.score ?: iqMap[sub.clip.id]?.weightedScore ?: 70
+            val a = analysisMap[sub.clip.id]
+            val isHero = sub.clip.id in heroIds && sub.subShotIndex == 1
             val arcBeat = emotionalArc.getOrNull(idx)?.beat ?: EmotionalBeat.BUILD
             var w = (iq / 70f).coerceIn(0.65f, 1.45f)
-            if (isHero) w *= 1.32f
-            if (arcBeat == EmotionalBeat.CALM || arcBeat == EmotionalBeat.EMOTIONAL_END) w *= 1.15f
-            if ((a?.motionScore ?: 40) >= 65) w *= 0.85f // energetic action cuts crisper!
+            if (isHero) w *= 1.30f
+            if (arcBeat == EmotionalBeat.CALM || arcBeat == EmotionalBeat.EMOTIONAL_END) w *= 1.18f
+            if ((a?.motionScore ?: 40) >= 65 || arcBeat == EmotionalBeat.EXCITEMENT) w *= 0.82f
             w
         }
         val weightSum = rawWeights.sum().coerceAtLeast(1f)
@@ -601,55 +756,51 @@ object HollywoodAiDirectorEngine {
         var cursorMs = 0L
         var shotCounter = 0
 
-        sequencedClips.forEachIndexed { idx, clip ->
+        sequencedSubShots.forEachIndexed { idx, sub ->
+            val clip = sub.clip
             val a = analysisMap[clip.id]
             val iq = iqMap[clip.id]
-            val isHero = clip.id in heroIds
+            val isHero = clip.id in heroIds && sub.subShotIndex == 1
             val arcPoint = emotionalArc.getOrElse(idx) { emotionalArc.last() }
             val dur = clip.durationMs.coerceAtLeast(600L)
 
-            // Fix #1: Use REAL highlight window + dead head/tail trimming (NEVER blind 50% split!)
-            val safeStart = (a?.deadHeadMs ?: 0L).coerceIn(0L, (dur * 0.22f).toLong())
-            val safeEnd = (dur - (a?.deadTailMs ?: 0L)).coerceIn(safeStart + 500L, dur)
-            val bestWin = a?.highlightWindows?.maxByOrNull { it.score }
+            // Use this EXACT sub-shot's non-overlapping HighlightWindow (never blind 50% split!)
+            val safeStart = (sub.window?.startMs ?: a?.deadHeadMs ?: 0L).coerceIn(0L, (dur - 500L).coerceAtLeast(0L))
+            val safeEnd = (sub.window?.endMs ?: (dur - (a?.deadTailMs ?: 0L))).coerceIn((safeStart + 500L).coerceAtMost(dur), dur)
+            val winSpan = (safeEnd - safeStart).coerceAtLeast(500L)
 
             val targetMs = if (effectiveTargetSec > 0) {
                 (((effectiveTargetSec * 1000f) * (rawWeights[idx] / weightSum)) * pacingFactor).toLong()
-                    .coerceIn(950L, dur)
+                    .coerceIn(900L, winSpan.coerceAtLeast(900L))
             } else {
-                val baseSec = when (effectivePacing) {
-                    EditPacing.DYNAMIC -> 2.8f
-                    EditPacing.BALANCED -> 4.1f
-                    EditPacing.CALM -> 5.6f
-                }
-                ((baseSec * 1000f * (rawWeights[idx] / (weightSum / sequencedClips.size))) * pacingFactor).toLong()
-                    .coerceIn(1200L, (safeEnd - safeStart).coerceAtLeast(800L))
+                ((effectiveAvgShotSec * 1000f * (rawWeights[idx] / (weightSum / sequencedSubShots.size))) * pacingFactor).toLong()
+                    .coerceIn(1100L, winSpan.coerceAtLeast(1100L))
             }
 
-            // Center around actual peak/best highlight moment (before -> peak -> after)
-            val peakMs = bestWin?.motionPeakMs ?: a?.peakTimeMs ?: ((safeStart + safeEnd) / 2)
+            // Center around this sub-shot's actual peak moment!
+            val peakMs = sub.window?.motionPeakMs ?: a?.peakTimeMs ?: ((safeStart + safeEnd) / 2)
             var trimStart = (peakMs - (targetMs * 0.44f).toLong()).coerceIn(safeStart, (safeEnd - targetMs).coerceAtLeast(safeStart))
             var trimEnd = (trimStart + targetMs).coerceAtMost(safeEnd)
-            if (trimEnd <= trimStart + 500L) {
-                trimStart = 0L
-                trimEnd = dur
+            if (trimEnd <= trimStart + 450L) {
+                trimStart = safeStart
+                trimEnd = safeEnd
             }
 
             // Fix #6: Strict FPS-aware slow motion ONLY on worthy peaks / Hero shots!
-            val slowMoWorthy = isHero || arcPoint.beat == EmotionalBeat.CLIMAX || arcPoint.beat == EmotionalBeat.EMOTIONAL_END || (a?.faceCount ?: 0) > 0
+            val slowMoWorthy = isHero || arcPoint.beat == EmotionalBeat.CLIMAX || arcPoint.beat == EmotionalBeat.EMOTIONAL_END || (a?.faceCount ?: 0) > 0 || (sub.window?.slowMoWorthy == true)
             val (speed, speedLabel) = if (!settings.enableSpeedEffects) {
                 1.0f to "سرعة طبيعية"
             } else when {
                 clip.fps >= 60 && slowMoWorthy -> 0.55f to "حركة بطيئة فائقة السلاسة 0.55× (${clip.fps}fps)"
                 clip.fps >= 50 && slowMoWorthy -> 0.68f to "حركة بطيئة سينمائية 0.68× (${clip.fps}fps)"
                 isHero && clip.fps >= 30 && arcPoint.beat == EmotionalBeat.EMOTIONAL_END -> 0.88f to "تبطيء ناعم جدًا للخاتمة 0.88×"
-                arcPoint.beat == EmotionalBeat.EXCITEMENT && (a?.motionScore ?: 0) >= 60 && dur >= 4500L -> 1.18f to "تسريع إيقاعي خفيف 1.18×"
+                arcPoint.beat == EmotionalBeat.EXCITEMENT && (a?.motionScore ?: 0) >= 60 && winSpan >= 2800L -> 1.18f to "تسريع إيقاعي خفيف 1.18×"
                 else -> 1.0f to "سرعة طبيعية (الأفضل لسلاسة ${clip.fps}fps)"
             }
 
-            // Fix #9: Beat-sync snap accounting for ACTUAL speed-adjusted effectiveDurationMs!
+            // Beat-sync snap accounting for ACTUAL speed-adjusted effectiveDurationMs!
             var beatSynced = false
-            if (settings.enableBeatSync && beats.isNotEmpty() && dur >= 2000L) {
+            if (settings.enableBeatSync && beats.isNotEmpty() && winSpan >= 1600L) {
                 val effDur = ((trimEnd - trimStart) / speed).toLong()
                 val tentativeEnd = cursorMs + effDur
                 val nearest = beats.minByOrNull { abs(it - tentativeEnd) }
@@ -657,7 +808,7 @@ object HollywoodAiDirectorEngine {
                     val deltaTimeline = nearest - tentativeEnd
                     if (abs(deltaTimeline) <= 340L) {
                         val deltaSource = (deltaTimeline * speed).toLong()
-                        val snapped = (trimEnd + deltaSource).coerceIn(trimStart + 850L, safeEnd)
+                        val snapped = (trimEnd + deltaSource).coerceIn(trimStart + 800L, safeEnd)
                         if (snapped != trimEnd) {
                             trimEnd = snapped
                             beatSynced = true
@@ -666,7 +817,7 @@ object HollywoodAiDirectorEngine {
                 }
             }
 
-            // Fix #4 & #5: Restrained justified Zoom ONLY + whisper-gentle virtual drift for static tripod shots!
+            // Restrained justified Zoom driven by REAL effectiveZoomSlider from DNA / Mix / Academy!
             val motionSpec = computeJustifiedCameraMotion(
                 enabled = settings.enableCameraMotion,
                 clip = clip,
@@ -674,10 +825,10 @@ object HollywoodAiDirectorEngine {
                 isHero = isHero,
                 arcBeat = arcPoint.beat,
                 targetW = targetW,
-                zoomSlider = settings.zoomIntensity
+                zoomSlider = effectiveZoomSlider
             )
 
-            // Fix #10: TRUE inter-scene color matching to project median!
+            // TRUE inter-scene color matching to project median!
             val expOffset = if (settings.enableColorGrading) {
                 ((medianLuma - (a?.avgBrightness ?: 128)) / 300f).coerceIn(-0.18f, 0.18f)
             } else 0f
@@ -691,10 +842,10 @@ object HollywoodAiDirectorEngine {
                 ((medianContrast - (a?.avgContrast ?: 1.0f)) * 0.45f).coerceIn(-0.14f, 0.14f)
             } else 0f
 
-            // Fix #7: Visual-similarity & motion-direction transitions (ZERO modulo rotation!)
-            val prevClip = if (idx > 0) sequencedClips[idx - 1] else null
-            val prevA = prevClip?.let { analysisMap[it.id] }
-            val (transKind, rule, linkLabel, transReason, audioBridge) = if (prevClip == null || prevA == null || a == null) {
+            // Visual-similarity & DNA/Academy-informed transition picker (ZERO modulo rotation!)
+            val prevSub = if (idx > 0) sequencedSubShots[idx - 1] else null
+            val prevA = prevSub?.let { analysisMap[it.clip.id] }
+            val (transKind, rule, linkLabel, transReason, audioBridge) = if (prevSub == null || prevA == null || a == null) {
                 TransitionDecision(
                     kind = if (settings.enableTransitions) TransitionKind.FADE_BLACK else TransitionKind.HARD_CUT,
                     rule = EditingRule.ESTABLISHING_SHOT,
@@ -703,12 +854,12 @@ object HollywoodAiDirectorEngine {
                     audioBridge = "تمهيد صوتي ناعم"
                 )
             } else {
-                decideVisualTransition(prevA, a, arcPoint.beat, settings, template)
+                decideVisualTransition(prevA, a, arcPoint.beat, settings, template, effectiveTransDensity, effectivePreferredTransId)
             }
-            if (prevClip != null) {
+            if (prevSub != null) {
                 links.add(
                     VisualLink(
-                        fromOrder = prevClip.userOrder,
+                        fromOrder = prevSub.clip.userOrder,
                         toOrder = clip.userOrder,
                         relationLabelAr = linkLabel,
                         rule = rule,
@@ -719,7 +870,7 @@ object HollywoodAiDirectorEngine {
             }
 
             val effDurMs = ((trimEnd - trimStart) / speed).toLong().coerceAtLeast(450L)
-            val isLast = idx == sequencedClips.lastIndex
+            val isLast = idx == sequencedSubShots.lastIndex
             val transDur = when (transKind) {
                 TransitionKind.HARD_CUT -> 0L
                 TransitionKind.FLASH -> minOf(180L, effDurMs / 4)
@@ -730,10 +881,11 @@ object HollywoodAiDirectorEngine {
             }
 
             shotCounter++
+            val subTag = if (sub.subShotIndex > 1) " (جزء ${sub.subShotIndex})" else ""
             val decision = ClipEditDecision(
                 clipId = clip.id,
                 shotIndex = shotCounter,
-                shotLabelAr = if (isHero) "لقطة بطلة ★ (#${clip.userOrder})" else "لقطة #${clip.userOrder}",
+                shotLabelAr = if (isHero) "لقطة بطلة ★ (#${clip.userOrder}$subTag)" else "لقطة #${clip.userOrder}$subTag",
                 userOrder = clip.userOrder,
                 displayName = clip.displayName,
                 sourceDurationMs = dur,
@@ -753,15 +905,16 @@ object HollywoodAiDirectorEngine {
                 shotTypeAr = a?.shotTypeAr ?: "متوسطة",
                 lightingScore = (((a?.avgBrightness ?: 128) / 255f) * 100).toInt().coerceIn(25, 100),
                 sharpnessScore = a?.sharpnessScore ?: 75,
-                analyzedBy = a?.analyzedBy ?: "hollywood_v4",
+                analyzedBy = a?.analyzedBy ?: "hollywood_v7",
                 directorNoteAr = "${arcPoint.labelAr} • ${rule.labelAr}: $transReason",
                 issues = buildList {
                     if (abs(expOffset) >= 0.04f) add("توحيد تعريض (${if (expOffset > 0) "+" else ""}${"%.2f".format(expOffset)})")
                     if (abs(wbOffset) >= 0.03f) add("موازنة حرارة الألوان")
                     if ((a?.faceCount ?: 0) > 0) add("حماية البشرة وتأطير الوجه")
                     if (audioBridge.isNotBlank()) add(audioBridge)
+                    if (sub.subShotIndex > 1) add("لقطة إضافية من نفس المصدر لتنويع القصة")
                 },
-                scoreOutOf100 = iq?.weightedScore ?: (a?.scoreOutOf100 ?: 75),
+                scoreOutOf100 = sub.window?.score ?: iq?.weightedScore ?: (a?.scoreOutOf100 ?: 75),
                 storyRole = when {
                     idx == 0 && settings.smartHook -> StoryRole.HOOK
                     idx == 0 -> StoryRole.ESTABLISHING
@@ -771,7 +924,7 @@ object HollywoodAiDirectorEngine {
                     arcPoint.beat == EmotionalBeat.EXCITEMENT -> StoryRole.ENERGY
                     else -> StoryRole.BUILD
                 },
-                selectionReasonAr = a?.selectionReasonAr ?: "لقطة مختارة لخدمة القصة",
+                selectionReasonAr = sub.window?.reasonAr ?: a?.selectionReasonAr ?: "لقطة مختارة لخدمة القصة",
                 focusX = a?.faceCenterX ?: 0.5f,
                 focusY = a?.faceCenterY ?: 0.45f,
                 panX = motionSpec.panX,
@@ -794,10 +947,13 @@ object HollywoodAiDirectorEngine {
                 audioBridgeAr = audioBridge,
                 transitionReasonAr = transReason,
                 emotionalBeatAr = arcPoint.labelAr,
-                musicSegmentGain = arcPoint.musicGainMultiplier
+                musicSegmentGain = arcPoint.musicGainMultiplier,
+                timelineStartMs = cursorMs,
+                timelineEndMs = cursorMs + effDurMs,
+                subShotIndex = sub.subShotIndex
             )
             decisions.add(decision)
-            cursorMs += decision.effectiveDurationMs
+            cursorMs += effDurMs
         }
 
         return decisions to links
@@ -873,9 +1029,11 @@ object HollywoodAiDirectorEngine {
         curr: ClipAnalysis,
         arcBeat: EmotionalBeat,
         settings: ProjectSettings,
-        template: GlobalFilmTemplate?
+        template: GlobalFilmTemplate?,
+        effectiveTransDensity: Float = -1f,
+        effectivePreferredTransId: String? = null
     ): TransitionDecision {
-        if (!settings.enableTransitions || settings.transitionIntensity == TransitionIntensity.NONE) {
+        if (!settings.enableTransitions || settings.transitionIntensity == TransitionIntensity.NONE || effectiveTransDensity == 0f) {
             return TransitionDecision(TransitionKind.HARD_CUT, EditingRule.VISUAL_CONTINUITY, "قطع مباشر", "إلغاء الانتقالات بطلبك", "")
         }
 
@@ -884,7 +1042,12 @@ object HollywoodAiDirectorEngine {
         val histSim = cosineSimilarity(prev.colorHistogram, curr.colorHistogram)
         val samePanDir = prev.cameraMotionDir == curr.cameraMotionDir && prev.cameraMotionDir in listOf("pan_left", "pan_right")
         val wideToClose = prev.shotTypeAr.contains("واسعة") && curr.shotTypeAr.contains("قريبة")
-        val density = if (settings.transitionIntensity == TransitionIntensity.AUTO) (template?.transitionDensity ?: 0.30f) else settings.transitionIntensity.factor
+        val density = when {
+            effectiveTransDensity >= 0f -> effectiveTransDensity
+            settings.transitionIntensity == TransitionIntensity.AUTO -> (template?.transitionDensity ?: 0.30f)
+            else -> settings.transitionIntensity.factor
+        }
+        val preferredKind = effectivePreferredTransId?.let { TransitionKind.fromId(it) }?.takeIf { it != TransitionKind.HARD_CUT }
 
         return when {
             // 1) Matching camera pan direction → real motion-motivated Whip Pan!
@@ -902,27 +1065,32 @@ object HollywoodAiDirectorEngine {
                 TransitionKind.HARD_CUT, EditingRule.MATCH_CUT, "تطابق بصري ولوني عالٍ",
                 "Match Cut مباشر بالاعتماد على تشابه الألوان", "Sound Bridge"
             )
-            // 4) Strong warmth + golden mood shift → delicate Light Leak!
+            // 4) DNA/Academy preferred transition at key emotional beats!
+            preferredKind != null && density >= 0.22f && (arcBeat == EmotionalBeat.CLIMAX || arcBeat == EmotionalBeat.DISCOVERY || arcBeat == EmotionalBeat.EXCITEMENT) -> TransitionDecision(
+                preferredKind, EditingRule.MOTIVATED_CUT, "بصمة مدرستك السينمائية",
+                "تطبيق الانتقال المفضّل (${preferredKind.labelAr}) من البصمة النشطة", "Sound Bridge"
+            )
+            // 5) Strong warmth + golden mood shift → delicate Light Leak!
             warmDiff >= 20f && (prev.warmBias > 12f || curr.warmBias > 12f) && density >= 0.25f -> TransitionDecision(
                 TransitionKind.LIGHT_LEAK, EditingRule.SOUND_BRIDGE, "تدرّج إضاءة دافئة",
                 "توهج دافئ يربط فرق حرارة اللون بنعومة", "L-Cut"
             )
-            // 5) Big exposure jump between scenes (e.g. bright exterior → moody indoor) → Cross Dissolve!
+            // 6) Big exposure jump between scenes (e.g. bright exterior → moody indoor) → Cross Dissolve!
             lumaDiff >= 56 && density >= 0.16f -> TransitionDecision(
                 TransitionKind.CROSS_DISSOLVE, EditingRule.VISUAL_CONTINUITY, "فرق إضاءة واضح بين المشهدين",
                 "تلاشي متقاطع يمتص صدمة الانتقال من الإضاءة", "Sound Bridge"
             )
-            // 6) Reaction face shot following action → Reaction Cut (clean Hard Cut!)
+            // 7) Reaction face shot following action → Reaction Cut (clean Hard Cut!)
             curr.faceCount > 0 && prev.motionScore >= 48 -> TransitionDecision(
                 TransitionKind.HARD_CUT, EditingRule.REACTION_CUT, "لقطة رد فعل / تعبير",
                 "قطع مباشر لإظهار الشعور الإنساني", "J-Cut"
             )
-            // 7) Strong climax reveal on high-density styles
+            // 8) Strong climax reveal on high-density styles
             arcBeat == EmotionalBeat.CLIMAX && density >= 0.45f -> TransitionDecision(
                 TransitionKind.SMOOTH_ZOOM, EditingRule.RHYTHMIC_EDITING, "دخول الذروة السينمائية",
                 "زوم انتقالي ناعم يخدم قمة الإيقاع", "Riser + Impact"
             )
-            // 8) Default Hollywood Restraint: Clean Direct Hard Cut!
+            // 9) Default Hollywood Restraint: Clean Direct Hard Cut!
             else -> TransitionDecision(
                 TransitionKind.HARD_CUT, EditingRule.MOTIVATED_CUT, "انتقال سردي مباشر",
                 "أفضل قرار سينمائي هنا هو القطع المباشر بدون مؤثرات زائدة", ""
@@ -1066,21 +1234,25 @@ object HollywoodAiDirectorEngine {
         q.add(CriticQuestionResult("هل توجد مؤثرات زائدة؟", !excessFx, if (!excessFx) "الاستخدام متزن وسينمائي." else "ننصح بتقليل الوميض والـ Light Leak."))
 
         val maxExpSpread = if (shots.size >= 2) shots.maxOf { it.exposureOffset } - shots.minOf { it.exposureOffset } else 0f
-        q.add(CriticQuestionResult("هل الألوان متناسقة بين المشاهد؟", true, "توحيد الألوان مفعّل (نطاق تعويض ${"%.2f".format(maxExpSpread)})."))
+        val distinctStyles = shots.map { it.styleId }.distinct().size
+        val colorOk = maxExpSpread <= 0.32f && distinctStyles <= maxOf(2, n / 2)
+        q.add(CriticQuestionResult("هل الألوان متناسقة بين المشاهد؟", colorOk, if (colorOk) "هوية لونية موحدة ($distinctStyles طابع، فرق تعريض ${"%.2f".format(maxExpSpread)})." else "تباين لوني ملحوظ ($distinctStyles أنماط لونية، فرق تعريض ${"%.2f".format(maxExpSpread)})."))
 
         val strongOutro = last != null && (last.fadeOutMs >= 300L || last.isHeroShot || last.scoreOutOf100 >= 70)
         q.add(CriticQuestionResult("هل النهاية مؤثرة؟", strongOutro, if (strongOutro) "خاتمة هادئة مع تلاشٍ ناعم." else "يمكن اختيار لقطة أدفأ للنهاية."))
 
-        q.add(CriticQuestionResult("هل الصوت متوازن؟", true, "مفعّل: Audio Ducking + محدد يمنع التشويش + تدرج ديناميكي للموسيقى."))
+        val audioOk = effectiveMusic != BuiltinMusicTrack.NONE || clips.any { it.hasAudio }
+        q.add(CriticQuestionResult("هل الصوت متوازن ومستمر؟", audioOk, if (effectiveMusic != BuiltinMusicTrack.NONE) "موسيقى موحدة مستمرة (${effectiveMusic.labelAr}) + Ducking + Limiter." else if (audioOk) "الاعتماد على الصوت الأصلي المحسّن بدون موسيقى." else "تنبيه: لا توجد موسيقى ولا صوت أصلي في المقاطع."))
 
         val tooLong = shots.any { it.effectiveDurationMs > 9000L }
         q.add(CriticQuestionResult("هل توجد أجزاء يمكن اختصارها؟", !tooLong, if (!tooLong) "جميع المدد متناسبة مع محتوى اللقطة." else "بعض اللقطات طويلة (>9ث)."))
 
         val dupInFinal = shots.count { d -> analyses.firstOrNull { it.clipId == d.clipId }?.duplicateOfOrder != null }
-        q.add(CriticQuestionResult("هل هناك تكرار غير مبرر؟", dupInFinal == 0, if (dupInFinal == 0) "لا توجد لقطات مكررة في النسخة النهائية." else "يوجد $dupInFinal لقطات متشابهة محفوظة."))
+        val sameSourceAdj = (1 until shots.size).count { shots[it].clipId == shots[it - 1].clipId && shots[it].subShotIndex == shots[it - 1].subShotIndex }
+        q.add(CriticQuestionResult("هل هناك تكرار غير مبرر؟", dupInFinal == 0 && sameSourceAdj == 0, if (dupInFinal == 0 && sameSourceAdj == 0) "لا توجد لقطات مكررة أو متلاصقة من نفس اللحظة." else "مكررة: $dupInFinal • متلاصقة: $sameSourceAdj."))
 
         val passed = q.count { it.passed }
-        val score = ((passed.toFloat() / q.size) * 96f).roundToInt().coerceIn(50, 98)
+        val score = ((passed.toFloat() / q.size) * 100f).roundToInt().coerceIn(10, 98)
         return score to q
     }
 

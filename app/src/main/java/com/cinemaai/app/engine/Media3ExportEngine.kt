@@ -200,8 +200,10 @@ class Media3ExportEngine(private val context: Context) {
             } else {
                 plan.musicVolume.coerceIn(0.05f, 1f)
             }
-            val chunkMs = 23_500L
-            if (totalMs <= chunkMs) {
+            val realTrackMs = queryAudioDurationMs(musicUri).takeIf { it > 2000L } ?: 23_500L
+            val chunkMs = (realTrackMs - 120L).coerceAtLeast(3_000L)
+            if (totalMs <= realTrackMs) {
+                // Single unbroken continuous music clip for the entire movie! ZERO restarts!
                 val mItem = MediaItem.Builder()
                     .setUri(musicUri)
                     .setClippingConfiguration(
@@ -230,10 +232,11 @@ class Media3ExportEngine(private val context: Context) {
                     )
                 )
             } else {
-                val loopCount = ((totalMs / chunkMs) + 1).toInt()
+                // Movie is longer than the soundtrack: loop seamlessly at the ACTUAL track duration!
+                val loopCount = ((totalMs + chunkMs - 1L) / chunkMs).toInt().coerceAtLeast(1)
                 val list = (0 until loopCount).mapIndexed { i, _ ->
                     val segStartMs = i * chunkMs
-                    val segMs = if (i == loopCount - 1) (totalMs - segStartMs).coerceAtLeast(1000L) else chunkMs
+                    val segMs = if (i == loopCount - 1) (totalMs - segStartMs).coerceAtLeast(800L) else chunkMs
                     val r0 = (segStartMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
                     val r1 = ((segStartMs + segMs).toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
                     val segEnv = sliceEnvelope(globalEnv, r0, r1)
@@ -355,6 +358,10 @@ class Media3ExportEngine(private val context: Context) {
             try { if (sfxTempFile.exists()) sfxTempFile.delete() } catch (_: Exception) { }
         }
 
+        // Real post-export MP4 verification against executable EDL!
+        onProgress(96, "التحقق من تطابق الفيلم الناتج مع خطة المونتاج...")
+        val verification = verifyExportedMp4(tempOutFile, totalMs, hasMusic || plan.keepOriginalAudio)
+
         val resultUriString: String
         val finalSize = tempOutFile.length()
         if (proxyMode) {
@@ -365,18 +372,54 @@ class Media3ExportEngine(private val context: Context) {
             try { tempOutFile.delete() } catch (_: Exception) { }
         }
 
-        onProgress(100, if (proxyMode) "المعاينة جاهزة!" else "اكتمل الإخراج السينمائي وحُفظ في المعرض!")
+        onProgress(100, if (proxyMode) "المعاينة جاهزة!" else "اكتمل الإخراج السينمائي وتم التحقق من الملف!")
 
         return ExportResult(
             galleryUriString = resultUriString,
             fileName = fileName,
             sizeBytes = finalSize,
-            durationMs = totalMs,
-            width = outW,
-            height = outH,
+            durationMs = if (verification.actualDurationMs > 0L) verification.actualDurationMs else totalMs,
+            width = if (verification.actualWidth > 0) verification.actualWidth else outW,
+            height = if (verification.actualHeight > 0) verification.actualHeight else outH,
             isProxy = proxyMode,
-            plan = plan
+            plan = plan,
+            verificationReport = verification
         )
+    }
+
+    private fun queryAudioDurationMs(uri: Uri): Long {
+        val mmr = android.media.MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(context, uri)
+            mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        } catch (_: Exception) {
+            0L
+        } finally {
+            runCatching { mmr.release() }
+        }
+    }
+
+    private fun verifyExportedMp4(file: File, expectedMs: Long, expectAudio: Boolean): ExportVerificationReport {
+        val mmr = android.media.MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(file.absolutePath)
+            val actualMs = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            val actualW = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val actualH = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val hasAudio = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes"
+            val delta = kotlin.math.abs(actualMs - expectedMs)
+            val ok = file.exists() && file.length() > 1024L && actualMs > 0L && actualW > 0 && delta <= 1800L && (!expectAudio || hasAudio)
+            val summary = if (ok) {
+                "متطابق مع EDL ✓ (${actualMs / 1000}ث • ${actualW}×${actualH} • صوت: ${if (hasAudio) "موجود" else "بدون"})"
+            } else {
+                "تنبيه تحقق: المدة الفعلية ${actualMs / 1000}ث مقابل ${expectedMs / 1000}ث (صوت: ${if (hasAudio) "موجود" else "غير موجود"})"
+            }
+            ExportVerificationReport(ok, actualMs, expectedMs, delta, hasAudio, actualW, actualH, summary)
+        } catch (e: Exception) {
+            ExportVerificationReport(false, 0L, expectedMs, expectedMs, false, 0, 0, "تعذّر فحص الملف الناتج: ${e.message}")
+        } finally {
+            runCatching { mmr.release() }
+        }
     }
 
     private fun buildGlobalMusicEnvelope(baseEnv: List<Float>, totalMs: Long, silenceAtMs: Long?): List<Float> {
