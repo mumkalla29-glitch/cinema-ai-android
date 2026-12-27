@@ -112,7 +112,7 @@ fun CinemaStudioScreen(vm: MainViewModel) {
                     }
                     Column {
                         Text("CINEMA AI", fontWeight = FontWeight.ExtraBold, fontSize = 17.sp, color = CinemaText, letterSpacing = 1.sp)
-                        Text("المونتير السينمائي • محلي على الجوال", fontSize = 11.sp, color = CinemaAccent)
+                        Text("المونتير السينمائي v2.0 • إخراج محلي", fontSize = 11.sp, color = CinemaAccent)
                     }
                 }
                 TextButton(onClick = { vm.newProject() }) {
@@ -362,35 +362,42 @@ fun CinemaStudioScreen(vm: MainViewModel) {
 
                     Spacer(Modifier.height(14.dp))
 
-                    // Local Music Selector
-                    Text("الموسيقى التصويرية (من الهاتف)", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = CinemaText)
+                    // Built-in Offline Cinematic Soundtracks + Custom + None
+                    Text("الموسيقى التصويرية (مدمجة أوفلاين أو من هاتفك)", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = CinemaText)
                     Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedButton(
-                            onClick = { pickMusicLauncher.launch("audio/*") },
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Rounded.MusicNote, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                settings.musicTitle ?: "اختيار موسيقى من الجهاز",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                fontSize = 12.sp
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        items(BuiltinMusicTrack.entries) { track ->
+                            val isSelected = settings.musicTrack == track
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = {
+                                    if (track == BuiltinMusicTrack.CUSTOM) {
+                                        pickMusicLauncher.launch("audio/*")
+                                    } else {
+                                        vm.selectBuiltinMusic(track)
+                                    }
+                                },
+                                label = {
+                                    Text(
+                                        if (track == BuiltinMusicTrack.CUSTOM && !settings.musicTitle.isNullOrBlank()) {
+                                            settings.musicTitle!!
+                                        } else track.labelAr,
+                                        fontSize = 11.sp,
+                                        maxLines = 1
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = CinemaAccent.copy(alpha = 0.24f),
+                                    selectedLabelColor = CinemaAccentBright
+                                )
                             )
-                        }
-                        if (settings.musicUriString != null) {
-                            IconButton(onClick = { vm.clearMusic() }) {
-                                Icon(Icons.Rounded.Close, contentDescription = "إزالة الموسيقى", tint = CinemaMuted)
-                            }
                         }
                     }
 
                     Spacer(Modifier.height(14.dp))
 
                     // Cinematic Style Swatch Cards
-                    Text("الطابع السينمائي والتلوين", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = CinemaText)
+                    Text("الطابع السينمائي والتلوين (GPU Shader حقيقي)", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = CinemaText)
                     Spacer(Modifier.height(8.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                         items(CinematicStyle.entries) { style ->
@@ -432,22 +439,58 @@ fun CinemaStudioScreen(vm: MainViewModel) {
                     ChipGroupRow("إيقاع المونتاج", EditPacing.entries, settings.pacing, { it.labelAr }, { vm.setPacing(it) })
 
                     Spacer(Modifier.height(10.dp))
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(
-                            selected = settings.keepOriginalAudio,
-                            onClick = { vm.setKeepOriginalAudio(!settings.keepOriginalAudio) },
-                            label = { Text("الصوت الأصلي", fontSize = 11.sp) }
-                        )
-                        FilterChip(
-                            selected = settings.enableColorGrading,
-                            onClick = { vm.setEnableColorGrading(!settings.enableColorGrading) },
-                            label = { Text("التلوين", fontSize = 11.sp) }
-                        )
-                        FilterChip(
-                            selected = settings.enableSpeedEffects,
-                            onClick = { vm.setEnableSpeedEffects(!settings.enableSpeedEffects) },
-                            label = { Text("السرعة", fontSize = 11.sp) }
-                        )
+                    Text("لمسات الإخراج السينمائي", fontSize = 11.sp, color = CinemaMuted)
+                    Spacer(Modifier.height(4.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        item {
+                            FilterChip(
+                                selected = settings.enableCameraMotion,
+                                onClick = { vm.setEnableCameraMotion(!settings.enableCameraMotion) },
+                                label = { Text("حركة كاميرا Zoom", fontSize = 11.sp) }
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = settings.enableTransitions,
+                                onClick = { vm.setEnableTransitions(!settings.enableTransitions) },
+                                label = { Text("انتقالات Dip/Flash", fontSize = 11.sp) }
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = settings.enableFilmLook,
+                                onClick = { vm.setEnableFilmLook(!settings.enableFilmLook) },
+                                label = { Text("مظهر فيلمي Vignette", fontSize = 11.sp) }
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = settings.enableCinemaBars,
+                                onClick = { vm.setEnableCinemaBars(!settings.enableCinemaBars) },
+                                label = { Text("أشرطة 2.35:1", fontSize = 11.sp) }
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = settings.enableSpeedEffects,
+                                onClick = { vm.setEnableSpeedEffects(!settings.enableSpeedEffects) },
+                                label = { Text("سرعة Slow/Fast", fontSize = 11.sp) }
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = settings.enableColorGrading,
+                                onClick = { vm.setEnableColorGrading(!settings.enableColorGrading) },
+                                label = { Text("التلوين", fontSize = 11.sp) }
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = settings.keepOriginalAudio,
+                                onClick = { vm.setKeepOriginalAudio(!settings.keepOriginalAudio) },
+                                label = { Text("الصوت الأصلي", fontSize = 11.sp) }
+                            )
+                        }
                     }
                 }
             }
@@ -566,10 +609,15 @@ fun CinemaStudioScreen(vm: MainViewModel) {
                                         verticalArrangement = Arrangement.spacedBy(3.dp)
                                     ) {
                                         Text(
-                                            "#${d.userOrder} • ${d.displayName} (${formatSec(d.trimStartMs)} → ${formatSec(d.trimEndMs)})",
+                                            "لقطة ${d.shotIndex} • ${d.shotLabelAr} (${formatSec(d.trimStartMs)} → ${formatSec(d.trimEndMs)})",
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 12.sp,
                                             color = CinemaText
+                                        )
+                                        Text(
+                                            "السرعة: ${d.speed}× • ${d.zoomLabelAr} • انتقال: ${d.transitionKind.labelAr}",
+                                            fontSize = 10.sp,
+                                            color = CinemaAccentBright
                                         )
                                         Text(d.directorNoteAr, fontSize = 11.sp, color = CinemaMuted)
                                     }

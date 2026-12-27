@@ -12,12 +12,11 @@ import androidx.annotation.OptIn
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.effect.Contrast
-import androidx.media3.effect.HslAdjustment
 import androidx.media3.effect.Presentation
-import androidx.media3.effect.RgbFilter
-import androidx.media3.effect.RgbMatrix
+import androidx.media3.effect.SpeedChangeEffect
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -26,10 +25,7 @@ import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult as M3ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
-import com.cinemaai.app.model.CinematicStyle
-import com.cinemaai.app.model.ClipItem
-import com.cinemaai.app.model.EditPlan
-import com.cinemaai.app.model.ExportResult
+import com.cinemaai.app.model.*
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.File
 import java.text.SimpleDateFormat
@@ -39,9 +35,11 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /**
- * Hardware-accelerated on-device video rendering engine powered by Android Media3 Transformer.
- * Reads clips directly from local storage URIs (zero upload, zero server RAM limit) and saves
- * the final H.264/AAC MP4 straight into the phone Gallery (Movies/CinemaAI).
+ * CINEMA AI v2.0 Hardware-Accelerated Media3 Transformer Export Engine.
+ * - Real custom OpenGL ES 2.0 cinematic shader (split-tone grade, zoom, vignette, grain, dip/flash, 2.35:1 bars)
+ * - Real video + pitch-preserved audio speed changes (SpeedChangeEffect + SonicAudioProcessor)
+ * - Real studio audio mixing (FadeAndGainAudioProcessor ducking clip audio under embedded/custom soundtrack + fade-in/out)
+ * - Saves final H.264/AAC MP4 directly to Movies/CinemaAI on the phone Gallery
  */
 @OptIn(UnstableApi::class)
 class Media3ExportEngine(private val context: Context) {
@@ -57,9 +55,15 @@ class Media3ExportEngine(private val context: Context) {
         val tempOutFile = File(tempOutDir, fileName)
         if (tempOutFile.exists()) tempOutFile.delete()
 
+        val musicUri = resolveMusicUri(plan)
+        val hasMusic = musicUri != null
+        val totalMs = plan.totalDurationMs.coerceAtLeast(1000L)
+
         val videoItems = plan.clips.mapIndexed { idx, decision ->
-            val clip = clips.firstOrNull { it.id == decision.clipId } ?: clips[idx]
+            val clip = clips.firstOrNull { it.id == decision.clipId } ?: clips.first()
             val clipUri = Uri.parse(clip.uriString)
+            val isFirst = idx == 0
+            val isLast = idx == plan.clips.lastIndex
 
             val mediaItem = MediaItem.Builder()
                 .setUri(clipUri)
@@ -71,38 +75,96 @@ class Media3ExportEngine(private val context: Context) {
                 )
                 .build()
 
-            val videoEffects = buildVideoEffects(
-                style = CinematicStyle.fromId(decision.styleId),
-                exposureOffset = decision.exposureOffset,
-                width = plan.targetWidth,
-                height = plan.targetHeight
+            val videoEffects = mutableListOf<Effect>()
+            // 1) Hardware aspect-ratio framing
+            videoEffects.add(
+                Presentation.createForWidthAndHeight(
+                    plan.targetWidth,
+                    plan.targetHeight,
+                    Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+                )
+            )
+            // 2) Real speed change (slow-mo / fast-mo)
+            val audioProcessors = mutableListOf<AudioProcessor>()
+            val speed = decision.speed.coerceIn(0.5f, 2.0f)
+            if (kotlin.math.abs(speed - 1.0f) >= 0.04f) {
+                videoEffects.add(SpeedChangeEffect(speed))
+                if (plan.keepOriginalAudio && clip.hasAudio) {
+                    audioProcessors.add(SonicAudioProcessor().apply { setSpeed(speed) })
+                }
+            }
+            // 3) Custom GPU cinematic shader (split-tone grade, zoom, vignette, grain, transitions, 2.35:1 bars)
+            videoEffects.add(
+                CinematicShaderEffect(
+                    style = CinematicStyle.fromId(decision.styleId),
+                    durationUs = decision.effectiveDurationMs * 1000L,
+                    exposureOffset = decision.exposureOffset,
+                    zoomStart = decision.zoomStart,
+                    zoomEnd = decision.zoomEnd,
+                    fadeInUs = decision.fadeInMs * 1000L,
+                    fadeOutUs = decision.fadeOutMs * 1000L,
+                    flashInUs = decision.flashInMs * 1000L,
+                    enableFilmLook = plan.enableFilmLook,
+                    enableCinemaBars = plan.enableCinemaBars
+                )
             )
 
+            // 4) Balanced original audio (ducked under music with smooth fades)
+            if (plan.keepOriginalAudio && clip.hasAudio) {
+                audioProcessors.add(
+                    FadeAndGainAudioProcessor(
+                        baseGain = if (hasMusic) 0.35f else 0.95f,
+                        totalDurationMs = decision.effectiveDurationMs,
+                        fadeInMs = if (isFirst) 450L else 120L,
+                        fadeOutMs = if (isLast) 800L else 120L
+                    )
+                )
+            }
+
             EditedMediaItem.Builder(mediaItem)
-                .setEffects(Effects(emptyList(), videoEffects))
+                .setEffects(Effects(audioProcessors, videoEffects))
                 .setRemoveAudio(!plan.keepOriginalAudio || !clip.hasAudio)
                 .build()
         }
 
         val sequences = mutableListOf(EditedMediaItemSequence(videoItems))
 
-        // Add optional user-selected background music from device storage
-        if (!plan.musicUriString.isNullOrBlank()) {
-            val musicUri = Uri.parse(plan.musicUriString)
-            val totalMs = plan.totalDurationMs.coerceAtLeast(1000L)
+        // Add looping embedded or custom soundtrack clipped accurately to final duration
+        if (musicUri != null) {
             val musicItem = MediaItem.Builder()
                 .setUri(musicUri)
                 .setClippingConfiguration(
                     MediaItem.ClippingConfiguration.Builder()
                         .setStartPositionMs(0L)
-                        .setEndPositionMs(totalMs)
+                        .setEndPositionMs(totalMs.coerceAtMost(31_500L))
                         .build()
                 )
                 .build()
+            val musicProcessor = FadeAndGainAudioProcessor(
+                baseGain = if (plan.keepOriginalAudio) 0.72f else 0.92f,
+                totalDurationMs = totalMs,
+                fadeInMs = 550L,
+                fadeOutMs = 1400L
+            )
             val editedMusic = EditedMediaItem.Builder(musicItem)
                 .setRemoveVideo(true)
+                .setEffects(Effects(listOf(musicProcessor), emptyList()))
                 .build()
-            sequences.add(EditedMediaItemSequence(listOf(editedMusic)))
+
+            // For videos longer than the 32s loop, repeat safely to cover full duration
+            if (totalMs <= 31_500L) {
+                sequences.add(EditedMediaItemSequence(listOf(editedMusic)))
+            } else {
+                val loopCount = ((totalMs / 31_000L) + 1).toInt()
+                val rawLoopItem = MediaItem.Builder().setUri(musicUri).build()
+                val musicList = (0 until loopCount).map {
+                    EditedMediaItem.Builder(rawLoopItem)
+                        .setRemoveVideo(true)
+                        .setEffects(Effects(listOf(FadeAndGainAudioProcessor(baseGain = if (plan.keepOriginalAudio) 0.72f else 0.92f)), emptyList()))
+                        .build()
+                }
+                sequences.add(EditedMediaItemSequence(musicList))
+            }
         }
 
         val composition = Composition.Builder(sequences).build()
@@ -117,10 +179,10 @@ class Media3ExportEngine(private val context: Context) {
                 val pollRunnable = object : Runnable {
                     override fun run() {
                         if (stopped) return
-                        val state = transformer.getProgress(progressHolder)
-                        if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
+                        val st = transformer.getProgress(progressHolder)
+                        if (st == Transformer.PROGRESS_STATE_AVAILABLE) {
                             val pct = progressHolder.progress.coerceIn(0, 99)
-                            onProgress(pct, "جاري التصدير على معالج الهاتف... $pct%")
+                            onProgress(pct, "جاري الإخراج والتلوين على معالج الهاتف... $pct%")
                         }
                         mainHandler.postDelayed(this, 250L)
                     }
@@ -133,7 +195,7 @@ class Media3ExportEngine(private val context: Context) {
                         override fun onCompleted(composition: Composition, exportResult: M3ExportResult) {
                             stopped = true
                             mainHandler.removeCallbacks(pollRunnable)
-                            onProgress(98, "جاري حفظ الفيديو في معرض الهاتف...")
+                            onProgress(98, "جاري حفظ الفيلم النهائي في معرض الهاتف...")
                             if (cont.isActive) cont.resume(Unit)
                         }
 
@@ -147,7 +209,7 @@ class Media3ExportEngine(private val context: Context) {
                             if (cont.isActive) {
                                 cont.resumeWithException(
                                     IllegalStateException(
-                                        "تعذّر تصدير الفيديو (${exportException.errorCodeName}): ${exportException.message ?: "تحقق من صيغة الفيديو ومساحة الهاتف"}"
+                                        "تعذّر التصدير (${exportException.errorCodeName}): ${exportException.message ?: "تحقق من صيغة الفيديو ومساحة الهاتف"}"
                                     )
                                 )
                             }
@@ -159,107 +221,41 @@ class Media3ExportEngine(private val context: Context) {
                     stopped = true
                     mainHandler.removeCallbacks(pollRunnable)
                     mainHandler.post {
-                        try {
-                            transformer.cancel()
-                        } catch (_: Exception) {
-                            // ignore
-                        }
+                        try { transformer.cancel() } catch (_: Exception) { }
                     }
                 }
 
-                onProgress(2, "بدء المعالجة والتلوين على معالج الهاتف...")
+                onProgress(2, "تطبيق التلوين السينمائي وحركة الكاميرا والانتقالات...")
                 transformer.start(composition, tempOutFile.absolutePath)
                 mainHandler.postDelayed(pollRunnable, 250L)
             }
         }
 
-        // Copy final MP4 directly into phone Gallery (Movies/CinemaAI)
         val savedUri = saveToGallery(tempOutFile, fileName)
         val finalSize = tempOutFile.length()
-        try {
-            tempOutFile.delete()
-        } catch (_: Exception) {
-            // ignore
-        }
+        try { tempOutFile.delete() } catch (_: Exception) { }
 
-        onProgress(100, "اكتمل التصدير وحُفظ الفيديو في المعرض!")
+        onProgress(100, "اكتمل الإخراج السينمائي وحُفظ في المعرض!")
 
         return ExportResult(
             galleryUriString = savedUri.toString(),
             fileName = fileName,
             sizeBytes = finalSize,
-            durationMs = plan.totalDurationMs,
+            durationMs = totalMs,
             width = plan.targetWidth,
             height = plan.targetHeight,
             plan = plan
         )
     }
 
-    private fun buildVideoEffects(
-        style: CinematicStyle,
-        exposureOffset: Float,
-        width: Int,
-        height: Int
-    ): List<Effect> {
-        val effects = mutableListOf<Effect>()
-
-        // Exact aspect framing on GPU
-        effects.add(
-            Presentation.createForWidthAndHeight(
-                width,
-                height,
-                Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
-            )
-        )
-
-        val lightnessAdjust = (exposureOffset * 45f).coerceIn(-15f, 15f)
-        when (style) {
-            CinematicStyle.WARM_FILM -> {
-                effects.add(Contrast(0.10f))
-                effects.add(HslAdjustment.Builder().adjustSaturation(10f).adjustLightness(lightnessAdjust).build())
-                effects.add(colorTintMatrix(r = 1.07f, g = 1.01f, b = 0.92f))
+    private fun resolveMusicUri(plan: EditPlan): Uri? {
+        return when (plan.musicTrack) {
+            BuiltinMusicTrack.NONE -> null
+            BuiltinMusicTrack.CUSTOM -> plan.musicUriString?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
+            else -> {
+                val resId = context.resources.getIdentifier(plan.musicTrack.rawResName, "raw", context.packageName)
+                if (resId != 0) Uri.parse("android.resource://${context.packageName}/$resId") else null
             }
-            CinematicStyle.TEAL_ORANGE -> {
-                effects.add(Contrast(0.16f))
-                effects.add(HslAdjustment.Builder().adjustSaturation(18f).adjustLightness(lightnessAdjust).build())
-                effects.add(colorTintMatrix(r = 1.05f, g = 1.00f, b = 1.06f))
-            }
-            CinematicStyle.MOODY_NOIR -> {
-                effects.add(Contrast(0.22f))
-                effects.add(HslAdjustment.Builder().adjustSaturation(-26f).adjustLightness(lightnessAdjust - 4f).build())
-                effects.add(colorTintMatrix(r = 0.96f, g = 0.98f, b = 1.05f))
-            }
-            CinematicStyle.GOLDEN_HOUR -> {
-                effects.add(Contrast(0.08f))
-                effects.add(HslAdjustment.Builder().adjustSaturation(16f).adjustLightness(lightnessAdjust + 2f).build())
-                effects.add(colorTintMatrix(r = 1.11f, g = 1.04f, b = 0.87f))
-            }
-            CinematicStyle.BW_CLASSIC -> {
-                effects.add(RgbFilter.createGrayscaleFilter())
-                effects.add(Contrast(0.28f))
-                if (lightnessAdjust != 0f) {
-                    effects.add(HslAdjustment.Builder().adjustLightness(lightnessAdjust).build())
-                }
-            }
-            CinematicStyle.NATURAL, CinematicStyle.AUTO -> {
-                if (lightnessAdjust != 0f) {
-                    effects.add(HslAdjustment.Builder().adjustLightness(lightnessAdjust).build())
-                }
-                effects.add(Contrast(0.05f))
-            }
-        }
-        return effects
-    }
-
-    private fun colorTintMatrix(r: Float, g: Float, b: Float): RgbMatrix {
-        val matrix = floatArrayOf(
-            r, 0f, 0f, 0f,
-            0f, g, 0f, 0f,
-            0f, 0f, b, 0f,
-            0f, 0f, 0f, 1f
-        )
-        return object : RgbMatrix {
-            override fun getMatrix(presentationTimeUs: Long, useHdr: Boolean): FloatArray = matrix
         }
     }
 
@@ -273,27 +269,20 @@ class Media3ExportEngine(private val context: Context) {
                 put(MediaStore.Video.Media.IS_PENDING, 1)
             }
         }
-
         val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         } else {
             MediaStore.Video.Media.EXTERNAL_CONTENT_URI
         }
-
         val outUri = resolver.insert(collection, values)
             ?: throw IllegalStateException("تعذّر إنشاء ملف الفيديو داخل معرض الهاتف.")
 
         resolver.openOutputStream(outUri)?.use { out ->
-            sourceFile.inputStream().use { input ->
-                input.copyTo(out, bufferSize = 256 * 1024)
-            }
+            sourceFile.inputStream().use { input -> input.copyTo(out, bufferSize = 256 * 1024) }
         } ?: throw IllegalStateException("تعذّر الكتابة إلى معرض الهاتف.")
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val doneValues = ContentValues().apply {
-                put(MediaStore.Video.Media.IS_PENDING, 0)
-            }
-            resolver.update(outUri, doneValues, null, null)
+            resolver.update(outUri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
         }
         return outUri
     }

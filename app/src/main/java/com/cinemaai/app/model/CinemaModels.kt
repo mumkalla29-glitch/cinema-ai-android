@@ -9,49 +9,72 @@ enum class CinematicStyle(
     AUTO(
         id = "auto",
         labelAr = "تلقائي ذكي",
-        descAr = "يختار التلوين الأنسب بناءً على تحليل الإضاءة",
-        gradientColors = listOf(0xFF2C3E50, 0xFFE8A838, 0xFF1F6F78)
-    ),
-    WARM_FILM(
-        id = "warm_film",
-        labelAr = "سينمائي دافئ",
-        descAr = "دفء فيلمي كلاسيكي وظلال غنية",
-        gradientColors = listOf(0xFF3B2416, 0xFFB86F34, 0xFFF0B86E)
+        descAr = "يختار التلوين الأنسب لكل مشروع",
+        gradientColors = listOf(0xFF0D3B46, 0xFFE8A838, 0xFF3B2416)
     ),
     TEAL_ORANGE(
         id = "teal_orange",
         labelAr = "تيل وأورانج",
-        descAr = "طابع أفلام السينما الكبرى بعمق لوني",
-        gradientColors = listOf(0xFF0D3B46, 0xFF1D7874, 0xFFE57A34)
+        descAr = "طابع أفلام هوليوود (ظلال زرقاء/هايلايت دافئ)",
+        gradientColors = listOf(0xFF0B3D4A, 0xFF1E7B78, 0xFFEC7C2E)
+    ),
+    WARM_FILM(
+        id = "warm_film",
+        labelAr = "كوداك دافئ",
+        descAr = "دفء فيلمي كلاسيكي وظلال مرفوعة",
+        gradientColors = listOf(0xFF3B2416, 0xFFB86F34, 0xFFF2BE72)
     ),
     MOODY_NOIR(
         id = "moody_noir",
         labelAr = "دراما داكنة",
-        descAr = "تباين عميق وألوان هادئة درامية",
-        gradientColors = listOf(0xFF10141C, 0xFF273245, 0xFF5D6E85)
-    ),
-    NATURAL(
-        id = "natural",
-        labelAr = "طبيعي نقي",
-        descAr = "تصحيح ألوان متوازن يحافظ على الواقعية",
-        gradientColors = listOf(0xFF34495E, 0xFF6B8E78, 0xFFD8D5C5)
+        descAr = "ظلال عميقة وتباين سينمائي جريء",
+        gradientColors = listOf(0xFF0D111A, 0xFF263348, 0xFF60748E)
     ),
     GOLDEN_HOUR(
         id = "golden_hour",
         labelAr = "ذهبي غروبي",
-        descAr = "توهج ذهبي دافئ للسفر واللقطات الخارجية",
+        descAr = "توهج ذهبي للسفر واللقطات الخارجية",
         gradientColors = listOf(0xFF5A2A12, 0xFFD97706, 0xFFFDE08D)
     ),
     BW_CLASSIC(
         id = "bw_classic",
         labelAr = "أبيض وأسود",
-        descAr = "سينما أحادية اللون عالية التباين",
-        gradientColors = listOf(0xFF09090B, 0xFF52525B, 0xFFE4E4E7)
+        descAr = "سينما كلاسيكية عالية التباين",
+        gradientColors = listOf(0xFF070709, 0xFF52525B, 0xFFE4E4E7)
+    ),
+    NATURAL(
+        id = "natural",
+        labelAr = "طبيعي احترافي",
+        descAr = "تباين نقي وألوان متوازنة",
+        gradientColors = listOf(0xFF34495E, 0xFF6B8E78, 0xFFD8D5C5)
     );
 
     companion object {
-        fun fromId(id: String?): CinematicStyle = entries.firstOrNull { it.id == id } ?: AUTO
+        fun fromId(id: String?): CinematicStyle = entries.firstOrNull { it.id == id } ?: TEAL_ORANGE
     }
+}
+
+enum class BuiltinMusicTrack(
+    val id: String,
+    val labelAr: String,
+    val moodAr: String,
+    val rawResName: String
+) {
+    EPIC_HORIZON("epic_horizon", "أفق ملحمي", "ملهم وواسع", "track_epic_horizon"),
+    GOLDEN_DRAMA("golden_drama", "دراما ذهبية", "دافئ وعاطفي", "track_golden_drama"),
+    MIDNIGHT_PULSE("midnight_pulse", "نبض سريع", "حماسي للحركة", "track_midnight_pulse"),
+    CUSTOM("custom", "من جهازي", "موسيقى مخصصة", ""),
+    NONE("none", "بدون موسيقى", "صوت أصلي فقط", "");
+
+    companion object {
+        fun fromId(id: String?): BuiltinMusicTrack = entries.firstOrNull { it.id == id } ?: EPIC_HORIZON
+    }
+}
+
+enum class TransitionKind(val id: String, val labelAr: String) {
+    DIP_BLACK("dip_black", "تلاشي عبر الأسود"),
+    FLASH("flash", "وميض سينمائي"),
+    NONE("none", "قطع مباشر")
 }
 
 enum class ExportQuality(val id: String, val labelAr: String, val longEdge: Int) {
@@ -61,16 +84,16 @@ enum class ExportQuality(val id: String, val labelAr: String, val longEdge: Int)
 }
 
 enum class AspectChoice(val id: String, val labelAr: String) {
-    AUTO("auto", "تلقائي (حسب الأغلبية)"),
-    VERTICAL("9:16", "عمودي 9:16 (Reels)"),
-    HORIZONTAL("16:9", "أفقي 16:9 (YouTube)"),
+    AUTO("auto", "تلقائي"),
+    VERTICAL("9:16", "عمودي 9:16"),
+    HORIZONTAL("16:9", "أفقي 16:9"),
     SQUARE("1:1", "مربع 1:1")
 }
 
 enum class EditPacing(val id: String, val labelAr: String, val maxClipSec: Float, val minClipSec: Float) {
-    DYNAMIC("dynamic", "ديناميكي سريع", 5.5f, 2.0f),
-    BALANCED("balanced", "سينمائي متوازن", 8.5f, 3.0f),
-    CALM("calm", "هادئ وتأملي", 12.0f, 4.0f)
+    DYNAMIC("dynamic", "حماسي سريع", 4.2f, 1.8f),
+    BALANCED("balanced", "سينمائي متوازن", 6.2f, 2.5f),
+    CALM("calm", "هادئ وتأملي", 9.0f, 3.5f)
 }
 
 data class ClipItem(
@@ -132,12 +155,21 @@ data class ClipAnalysis(
 
 data class ClipEditDecision(
     val clipId: String,
+    val shotIndex: Int,
+    val shotLabelAr: String,
     val userOrder: Int,
     val displayName: String,
     val sourceDurationMs: Long,
     val trimStartMs: Long,
     val trimEndMs: Long,
     val speed: Float,
+    val zoomStart: Float,
+    val zoomEnd: Float,
+    val zoomLabelAr: String,
+    val fadeInMs: Long,
+    val fadeOutMs: Long,
+    val flashInMs: Long,
+    val transitionKind: TransitionKind,
     val styleId: String,
     val exposureOffset: Float,
     val sceneTypeAr: String,
@@ -149,7 +181,7 @@ data class ClipEditDecision(
     val issues: List<String> = emptyList()
 ) {
     val effectiveDurationMs: Long
-        get() = ((trimEndMs - trimStartMs) / speed.coerceAtLeast(0.5f)).toLong().coerceAtLeast(400L)
+        get() = ((trimEndMs - trimStartMs) / speed.coerceAtLeast(0.5f)).toLong().coerceAtLeast(450L)
 }
 
 data class EditPlan(
@@ -162,8 +194,14 @@ data class EditPlan(
     val aspectLabel: String,
     val pacing: EditPacing,
     val keepOriginalAudio: Boolean,
+    val musicTrack: BuiltinMusicTrack,
     val musicUriString: String?,
     val musicTitle: String?,
+    val enableCameraMotion: Boolean,
+    val enableTransitions: Boolean,
+    val enableFilmLook: Boolean,
+    val enableCinemaBars: Boolean,
+    val rawClipCount: Int,
     val clips: List<ClipEditDecision>,
     val validationPassed: Boolean,
     val validationChecks: List<String>
@@ -173,14 +211,19 @@ data class EditPlan(
 }
 
 data class ProjectSettings(
-    val style: CinematicStyle = CinematicStyle.AUTO,
+    val style: CinematicStyle = CinematicStyle.TEAL_ORANGE,
     val quality: ExportQuality = ExportQuality.Q1080P,
     val aspectChoice: AspectChoice = AspectChoice.AUTO,
     val pacing: EditPacing = EditPacing.BALANCED,
+    val musicTrack: BuiltinMusicTrack = BuiltinMusicTrack.EPIC_HORIZON,
     val keepOriginalAudio: Boolean = true,
     val enableSpeedEffects: Boolean = true,
     val enableColorGrading: Boolean = true,
-    val allowGeminiAnalysis: Boolean = false, // Strict privacy opt-in
+    val enableCameraMotion: Boolean = true,
+    val enableTransitions: Boolean = true,
+    val enableFilmLook: Boolean = true,
+    val enableCinemaBars: Boolean = false,
+    val allowGeminiAnalysis: Boolean = false,
     val musicUriString: String? = null,
     val musicTitle: String? = null
 )

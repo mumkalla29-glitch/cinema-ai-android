@@ -4,12 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
-import com.cinemaai.app.model.AspectChoice
-import com.cinemaai.app.model.CinematicStyle
-import com.cinemaai.app.model.ClipItem
-import com.cinemaai.app.model.EditPacing
-import com.cinemaai.app.model.ExportQuality
-import com.cinemaai.app.model.ProjectSettings
+import com.cinemaai.app.model.*
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -31,7 +26,6 @@ class ProjectRepository(context: Context) {
                 EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
             )
         } catch (_: Exception) {
-            // Fallback to private app-only SharedPreferences on older/custom vendor ROMs
             context.getSharedPreferences("cinema_ai_keys_fallback", Context.MODE_PRIVATE)
         }
     }
@@ -52,9 +46,14 @@ class ProjectRepository(context: Context) {
             put("quality", settings.quality.id)
             put("aspectChoice", settings.aspectChoice.id)
             put("pacing", settings.pacing.id)
+            put("musicTrack", settings.musicTrack.id)
             put("keepOriginalAudio", settings.keepOriginalAudio)
             put("enableSpeedEffects", settings.enableSpeedEffects)
             put("enableColorGrading", settings.enableColorGrading)
+            put("enableCameraMotion", settings.enableCameraMotion)
+            put("enableTransitions", settings.enableTransitions)
+            put("enableFilmLook", settings.enableFilmLook)
+            put("enableCinemaBars", settings.enableCinemaBars)
             put("allowGeminiAnalysis", settings.allowGeminiAnalysis)
             put("musicUriString", settings.musicUriString ?: JSONObject.NULL)
             put("musicTitle", settings.musicTitle ?: JSONObject.NULL)
@@ -67,17 +66,21 @@ class ProjectRepository(context: Context) {
         return try {
             val o = JSONObject(raw)
             ProjectSettings(
-                style = CinematicStyle.fromId(o.optString("style", "auto")),
+                style = CinematicStyle.fromId(o.optString("style", "teal_orange")),
                 quality = ExportQuality.entries.firstOrNull { it.id == o.optString("quality") }
                     ?: ExportQuality.Q1080P,
                 aspectChoice = AspectChoice.entries.firstOrNull { it.id == o.optString("aspectChoice") }
                     ?: AspectChoice.AUTO,
                 pacing = EditPacing.entries.firstOrNull { it.id == o.optString("pacing") }
                     ?: EditPacing.BALANCED,
+                musicTrack = BuiltinMusicTrack.fromId(o.optString("musicTrack", "epic_horizon")),
                 keepOriginalAudio = o.optBoolean("keepOriginalAudio", true),
                 enableSpeedEffects = o.optBoolean("enableSpeedEffects", true),
                 enableColorGrading = o.optBoolean("enableColorGrading", true),
-                // Privacy-by-default: always require explicit user opt-in
+                enableCameraMotion = o.optBoolean("enableCameraMotion", true),
+                enableTransitions = o.optBoolean("enableTransitions", true),
+                enableFilmLook = o.optBoolean("enableFilmLook", true),
+                enableCinemaBars = o.optBoolean("enableCinemaBars", false),
                 allowGeminiAnalysis = o.optBoolean("allowGeminiAnalysis", false),
                 musicUriString = if (o.isNull("musicUriString")) null else o.optString("musicUriString"),
                 musicTitle = if (o.isNull("musicTitle")) null else o.optString("musicTitle")

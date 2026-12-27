@@ -11,6 +11,7 @@ import com.cinemaai.app.engine.GeminiDirectorClient
 import com.cinemaai.app.engine.LocalVideoAnalyzer
 import com.cinemaai.app.engine.Media3ExportEngine
 import com.cinemaai.app.model.AspectChoice
+import com.cinemaai.app.model.BuiltinMusicTrack
 import com.cinemaai.app.model.CinematicStyle
 import com.cinemaai.app.model.ClipItem
 import com.cinemaai.app.model.EditPacing
@@ -142,13 +143,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun selectMusicUri(uri: Uri) {
         viewModelScope.launch {
             val (name, _) = withContext(Dispatchers.IO) { inspector.inspectAudioDuration(uri) }
-            updateSettings(_settings.value.copy(musicUriString = uri.toString(), musicTitle = name))
+            updateSettings(
+                _settings.value.copy(
+                    musicTrack = BuiltinMusicTrack.CUSTOM,
+                    musicUriString = uri.toString(),
+                    musicTitle = name
+                )
+            )
             _toastMessage.value = "تم اختيار الموسيقى: $name"
         }
     }
 
+    fun selectBuiltinMusic(track: BuiltinMusicTrack) {
+        updateSettings(
+            _settings.value.copy(
+                musicTrack = track,
+                musicUriString = if (track == BuiltinMusicTrack.CUSTOM) _settings.value.musicUriString else null,
+                musicTitle = if (track == BuiltinMusicTrack.CUSTOM) _settings.value.musicTitle else null
+            )
+        )
+    }
+
     fun clearMusic() {
-        updateSettings(_settings.value.copy(musicUriString = null, musicTitle = null))
+        updateSettings(_settings.value.copy(musicTrack = BuiltinMusicTrack.NONE, musicUriString = null, musicTitle = null))
     }
 
     fun setStyle(style: CinematicStyle) = updateSettings(_settings.value.copy(style = style))
@@ -158,6 +175,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setKeepOriginalAudio(v: Boolean) = updateSettings(_settings.value.copy(keepOriginalAudio = v))
     fun setEnableSpeedEffects(v: Boolean) = updateSettings(_settings.value.copy(enableSpeedEffects = v))
     fun setEnableColorGrading(v: Boolean) = updateSettings(_settings.value.copy(enableColorGrading = v))
+    fun setEnableCameraMotion(v: Boolean) = updateSettings(_settings.value.copy(enableCameraMotion = v))
+    fun setEnableTransitions(v: Boolean) = updateSettings(_settings.value.copy(enableTransitions = v))
+    fun setEnableFilmLook(v: Boolean) = updateSettings(_settings.value.copy(enableFilmLook = v))
+    fun setEnableCinemaBars(v: Boolean) = updateSettings(_settings.value.copy(enableCinemaBars = v))
     fun setAllowGemini(v: Boolean) = updateSettings(_settings.value.copy(allowGeminiAnalysis = v))
 
     fun saveGeminiKey(rawKey: String) {
@@ -207,7 +228,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         activeJob?.cancel()
         activeJob = viewModelScope.launch {
             try {
-                val plan: EditPlan = if (reuseCachedPlan && lastBuiltPlan != null && lastBuiltPlan!!.clips.size == currentClips.size) {
+                val plan: EditPlan = if (reuseCachedPlan && lastBuiltPlan != null && lastBuiltPlan!!.rawClipCount == currentClips.size) {
                     lastBuiltPlan!!
                 } else {
                     val apiKey = repo.getGeminiApiKey()
