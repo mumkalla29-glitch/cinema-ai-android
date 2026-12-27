@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -33,11 +36,25 @@ jobs:
           gradle-version: '8.8'
 
       - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: |
+          gradle assembleDebug --no-daemon --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk CINEMA-AI-v2.0.0.apk
 
-      - name: Upload CINEMA AI APK
+      - name: Publish Direct APK Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view v2.0.0 >/dev/null 2>&1; then
+            gh release upload v2.0.0 CINEMA-AI-v2.0.0.apk --clobber
+          else
+            gh release create v2.0.0 CINEMA-AI-v2.0.0.apk \
+              --title "CINEMA AI Android v2.0.0" \
+              --notes "تنزيل مباشر لملف APK (بدون فك ضغط). يتضمن التلوين السينمائي GPU + حركة كاميرا Zoom + انتقالات Dip/Flash + سرعة Slow/Fast + 3 مقطوعات موسيقية مدمجة."
+          fi
+
+      - name: Upload CINEMA AI APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: CINEMA-AI-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: CINEMA-AI-v2.0.0.apk
           if-no-files-found: error
