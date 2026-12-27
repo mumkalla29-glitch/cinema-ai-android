@@ -313,7 +313,9 @@ fun DirectorStudioTab(
     clips: List<ClipItem>,
     analyses: List<ClipAnalysis>,
     plan: EditPlan?,
-    commandHistory: List<CommandHistoryEntry>
+    commandHistory: List<CommandHistoryEntry>,
+    pendingProposal: PendingCommandProposal? = null,
+    canRedoCommand: Boolean = false
 ) {
     var cmdInput by remember { mutableStateOf("") }
 
@@ -322,17 +324,98 @@ fun DirectorStudioTab(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp)
     ) {
-        // Section 15: Arabic Natural Language Command Assistant
+        // Conversational AI Director Assistant (v6.0)
         item {
             PanelCard(
-                title = "مساعد المخرج بالأوامر العربية",
-                subtitle = "اكتب طلبك مباشرة وسيُحوّل لتعديل حقيقي داخل المشروع مع إمكانية التراجع"
+                title = "مساعد المخرج العربي (AI Director Assistant)",
+                subtitle = "يفهم سياق المشروع وتعديلاتك السابقة، يعدّل خطة المونتاج مباشرةً ويحفظ تلقائيًا",
+                action = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        IconButton(
+                            onClick = { vm.undoLastCommand() },
+                            enabled = commandHistory.any { !it.isClarification },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Rounded.Undo, contentDescription = "تراجع", tint = if (commandHistory.any { !it.isClarification }) CinemaAccentBright else CinemaMuted, modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(
+                            onClick = { vm.redoLastCommand() },
+                            enabled = canRedoCommand,
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Rounded.Redo, contentDescription = "إعادة", tint = if (canRedoCommand) CinemaAccentBright else CinemaMuted, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
             ) {
+                // Live Project Context Strip (proves the Assistant reads real state before acting!)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    item { ContextMiniPill("النمط: ${settings.productionMode.labelAr}") }
+                    item { ContextMiniPill("اللون: ${settings.style.labelAr} ${(settings.lutStrength * 100).toInt()}%") }
+                    item { ContextMiniPill("الزوم: ${(settings.zoomIntensity * 100).toInt()}%") }
+                    item { ContextMiniPill("الموسيقى: ${settings.musicTrack.labelAr}") }
+                    item { ContextMiniPill("${clips.size} مقاطع") }
+                }
+
+                // Pending Preview OR Clarification Interactive Card!
+                pendingProposal?.let { prop ->
+                    Column(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                            .background(if (prop.isClarificationOnly) CinemaSurfaceDeep else CinemaAccentDim)
+                            .border(1.dp, if (prop.isClarificationOnly) CinemaWarning else CinemaAccent, RoundedCornerShape(12.dp))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(
+                                if (prop.isClarificationOnly) Icons.Rounded.HelpOutline else Icons.Rounded.Preview,
+                                contentDescription = null,
+                                tint = if (prop.isClarificationOnly) CinemaWarning else CinemaAccentBright,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                if (prop.isClarificationOnly) "يحتاج توضيح قبل التعديل" else "معاينة قبل اعتماد تعديل كبير",
+                                fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                                color = if (prop.isClarificationOnly) CinemaWarning else CinemaAccentBright
+                            )
+                        }
+                        Text(prop.summaryAr, fontSize = 11.sp, color = CinemaText, lineHeight = 16.sp)
+                        if (prop.changesAr.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                prop.changesAr.forEach { ch ->
+                                    Text("• $ch", fontSize = 10.sp, color = CinemaSuccess, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                        }
+                        if (prop.isClarificationOnly && prop.clarificationOptions.isNotEmpty()) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(prop.clarificationOptions) { opt ->
+                                    SuggestionChip(onClick = { vm.runArabicCommand(opt) }, label = { Text(opt, fontSize = 10.sp) })
+                                }
+                            }
+                        } else if (!prop.isClarificationOnly) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                Button(
+                                    onClick = { vm.confirmPendingCommand() },
+                                    modifier = Modifier.weight(1f),
+                                    colors = ButtonDefaults.buttonColors(containerColor = CinemaAccent, contentColor = Color(0xFF101216)),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) { Text("اعتماد التعديل", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                                OutlinedButton(
+                                    onClick = { vm.dismissPendingCommand() },
+                                    shape = RoundedCornerShape(10.dp)
+                                ) { Text("إلغاء", fontSize = 11.sp, color = CinemaMuted) }
+                            }
+                        }
+                    }
+                }
+
+                // Conversational Command Input
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         value = cmdInput,
                         onValueChange = { cmdInput = it },
-                        placeholder = { Text("مثال: اجعل الألوان دافئة وقلل الانتقالات", fontSize = 12.sp) },
+                        placeholder = { Text("مثال: خفف التأثير، زد الزوم، استبدل الموسيقى، تراجع...", fontSize = 11.sp) },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp)
@@ -350,8 +433,13 @@ fun DirectorStudioTab(
                         Text("نفّذ", fontWeight = FontWeight.Bold)
                     }
                 }
-                // Quick example prompt chips
-                val quickCmds = listOf("اجعل الفيديو أكثر سينمائية", "قلل الانتقالات", "اختصر إلى 30 ثانية", "اجعل البداية أقوى", "حافظ على صوت الشباب والضحكات", "خفف الزوم")
+
+                // Quick conversational command chips
+                val quickCmds = listOf(
+                    "خفف التأثير", "زد الزوم", "استبدل الموسيقى", "ارجع للألوان السابقة",
+                    "قلل الانتقالات", "اجعل الفيديو أكثر سينمائية", "اختصر إلى 30 ثانية",
+                    "حافظ على صوت الشباب والضحكات", "تراجع", "أعد التعديل"
+                )
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(quickCmds) { sample ->
                         SuggestionChip(
@@ -360,10 +448,35 @@ fun DirectorStudioTab(
                         )
                     }
                 }
+
+                // Scrollable Command History Log with Diff Badges
                 if (commandHistory.isNotEmpty()) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("آخر أمر: ${commandHistory.first().summaryAr}", fontSize = 11.sp, color = CinemaSuccess, modifier = Modifier.weight(1f))
-                        TextButton(onClick = { vm.undoLastCommand() }) { Text("تراجع", color = CinemaAccentBright, fontSize = 11.sp) }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        Text("سجل الأوامر السابقة (${commandHistory.size})", fontSize = 10.sp, color = CinemaMuted, fontWeight = FontWeight.Bold)
+                        commandHistory.take(6).forEach { entry ->
+                            Column(
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                    .background(CinemaSurfaceDeep)
+                                    .border(1.dp, if (entry.isClarification) CinemaWarning.copy(alpha = 0.35f) else CinemaBorder, RoundedCornerShape(10.dp))
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("أنت: «${entry.commandText}»", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = CinemaAccentBright, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(if (entry.appliedBy == "gemini") "Gemini" else "محلي", fontSize = 8.sp, color = CinemaMuted)
+                                }
+                                Text(entry.summaryAr, fontSize = 10.sp, color = if (entry.isClarification) CinemaWarning else CinemaSuccess, lineHeight = 14.sp)
+                                if (entry.changesAr.isNotEmpty()) {
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        items(entry.changesAr) { diff ->
+                                            Box(modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(CinemaSuccess.copy(alpha = 0.12f)).padding(horizontal = 6.dp, vertical = 2.dp)) {
+                                                Text(diff, fontSize = 8.5.sp, color = CinemaSuccess)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -530,3 +643,17 @@ fun DirectorStudioTab(
         }
     }
 }
+
+@Composable
+private fun ContextMiniPill(text: String) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(99.dp))
+            .background(CinemaSurfaceElev)
+            .border(1.dp, CinemaBorder, RoundedCornerShape(99.dp))
+            .padding(horizontal = 8.dp, vertical = 3.dp)
+    ) {
+        Text(text, fontSize = 9.sp, color = CinemaAccentBright, maxLines = 1)
+    }
+}
+

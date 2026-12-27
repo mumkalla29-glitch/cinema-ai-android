@@ -40,11 +40,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _favLutIds = MutableStateFlow(academyRepo.getFavoriteLutIds())
     val favLutIds: StateFlow<Set<String>> = _favLutIds.asStateFlow()
 
-    private val _brainStats = MutableStateFlow(academyRepo.computeBrainStats(_references.value, _brainRules.value, _userLuts.value))
+    private val _brainStats = MutableStateFlow(academyRepo.computeBrainStats())
     val brainStats: StateFlow<DirectorsBrainStats> = _brainStats.asStateFlow()
+
+    private val _readinessReport = MutableStateFlow(academyRepo.computeReadinessReport(_references.value))
+    val readinessReport: StateFlow<AcademyReadinessReport> = _readinessReport.asStateFlow()
+
+    private val _presets = MutableStateFlow(academyRepo.loadPresets())
+    val presets: StateFlow<List<CinematicPreset>> = _presets.asStateFlow()
+
+    private val _brainSearchQuery = MutableStateFlow("")
+    val brainSearchQuery: StateFlow<String> = _brainSearchQuery.asStateFlow()
+
+    private val _brainSearchSchool = MutableStateFlow<CinemaSchool?>(null)
+    val brainSearchSchool: StateFlow<CinemaSchool?> = _brainSearchSchool.asStateFlow()
+
+    private val _brainSearchResults = MutableStateFlow<List<ExtractedCinemaRule>>(academyRepo.loadBrainRules())
+    val brainSearchResults: StateFlow<List<ExtractedCinemaRule>> = _brainSearchResults.asStateFlow()
 
     private val _styleMix = MutableStateFlow(StyleMixConfig())
     val styleMix: StateFlow<StyleMixConfig> = _styleMix.asStateFlow()
+
+    private val _mixPreview = MutableStateFlow<MixPreviewSummary?>(null)
+    val mixPreview: StateFlow<MixPreviewSummary?> = _mixPreview.asStateFlow()
 
     private val _isStudyingQueue = MutableStateFlow(false)
     val isStudyingQueue: StateFlow<Boolean> = _isStudyingQueue.asStateFlow()
@@ -110,6 +128,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _commandHistory = MutableStateFlow<List<CommandHistoryEntry>>(emptyList())
     val commandHistory: StateFlow<List<CommandHistoryEntry>> = _commandHistory.asStateFlow()
+
+    private val _pendingCommandProposal = MutableStateFlow<PendingCommandProposal?>(null)
+    val pendingCommandProposal: StateFlow<PendingCommandProposal?> = _pendingCommandProposal.asStateFlow()
+
+    private val commandRedoStack = ArrayDeque<Pair<CommandHistoryEntry, ProjectSettings>>()
+    private val _canRedoCommand = MutableStateFlow(false)
+    val canRedoCommand: StateFlow<Boolean> = _canRedoCommand.asStateFlow()
+
+    private var lastColorSnapshot: Pair<CinematicStyle, Float>? = null
+    private var lastMusicSnapshot: BuiltinMusicTrack? = null
 
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
@@ -525,7 +553,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _toastMessage.value = "تم حفظ المفتاح مشفّرًا على جهازك."
     }
 
-    // ---- Section 15: Arabic Natural Language Command Assistant ----
+    // ---- Section 15: Conversational AI Director Assistant (v6.0) ----
     fun runArabicCommand(commandText: String) {
         val text = commandText.trim()
         if (text.isBlank()) return
@@ -537,37 +565,236 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     current = prev,
                     clipCount = _clips.value.size,
                     allowGemini = prev.allowGeminiAnalysis,
-                    apiKey = repo.getGeminiApiKey()
+                    apiKey = repo.getGeminiApiKey(),
+                    recentHistory = _commandHistory.value,
+                    previousStyle = lastColorSnapshot?.first,
+                    previousLutStrength = lastColorSnapshot?.second,
+                    previousMusic = lastMusicSnapshot
                 )
             }
-            _commandHistory.value = listOf(
-                CommandHistoryEntry(text, result.summaryAr, System.currentTimeMillis(), prev)
-            ) + _commandHistory.value.take(15)
-
-            updateSettings(result.updatedSettings)
-            result.targetExcludeClipOrder?.let { ord ->
-                _clips.value.firstOrNull { it.userOrder == ord }?.let { setClipKeepPriority(it.id, ClipKeepPriority.EXCLUDED) }
-            }
-            result.targetSlowMoClipOrder?.let { ord ->
-                val cur = _currentPlan.value
-                if (cur != null) {
-                    pushUndo(cur)
-                    val updatedClips = cur.clips.map { if (it.userOrder == ord) it.copy(speed = 0.65f, speedRampLabelAr = "حركة بطيئة بطلبك 0.65×") else it }
-                    _currentPlan.value = cur.copy(clips = updatedClips)
+            when (result.action) {
+                CommandIntentAction.UNDO -> { undoLastCommand(); return@launch }
+                CommandIntentAction.REDO -> { redoLastCommand(); return@launch }
+                CommandIntentAction.CLARIFY -> {
+                    _pendingCommandProposal.value = PendingCommandProposal(
+                        commandText = text,
+                        summaryAr = result.summaryAr,
+                        changesAr = emptyList(),
+                        proposedSettings = prev,
+                        appliedBy = result.appliedBy,
+                        isClarificationOnly = true,
+                        clarificationOptions = result.clarificationOptions
+                    )
+                    _commandHistory.value = listOf(
+                        CommandHistoryEntry(
+                            commandText = text,
+                            summaryAr = result.summaryAr,
+                            timestampMs = System.currentTimeMillis(),
+                            previousSettings = prev,
+                            appliedBy = result.appliedBy,
+                            isClarification = true
+                        )
+                    ) + _commandHistory.value.take(24)
+                    return@launch
+                }
+                else -> {
+                    if (result.requiresPreview) {
+                        _pendingCommandProposal.value = PendingCommandProposal(
+                            commandText = text,
+                            summaryAr = result.summaryAr,
+                            changesAr = result.changesAr,
+                            proposedSettings = result.updatedSettings,
+                            appliedBy = result.appliedBy,
+                            isClarificationOnly = false,
+                            targetSlowMoClipOrder = result.targetSlowMoClipOrder,
+                            targetExcludeClipOrder = result.targetExcludeClipOrder,
+                            isMajorChange = true
+                        )
+                    } else {
+                        commitCommandEdit(
+                            commandText = text,
+                            summaryAr = result.summaryAr,
+                            changesAr = result.changesAr,
+                            proposedSettings = result.updatedSettings,
+                            appliedBy = result.appliedBy,
+                            targetSlowMoClipOrder = result.targetSlowMoClipOrder,
+                            targetExcludeClipOrder = result.targetExcludeClipOrder
+                        )
+                    }
                 }
             }
-            rebuildPlanIfAnalyzed()
-            _toastMessage.value = result.summaryAr
         }
+    }
+
+    fun confirmPendingCommand() {
+        val prop = _pendingCommandProposal.value ?: return
+        _pendingCommandProposal.value = null
+        if (prop.isClarificationOnly) return
+        commitCommandEdit(
+            commandText = prop.commandText,
+            summaryAr = "تم اعتماد: " + prop.changesAr.joinToString(" • ").ifBlank { prop.summaryAr },
+            changesAr = prop.changesAr,
+            proposedSettings = prop.proposedSettings,
+            appliedBy = prop.appliedBy,
+            targetSlowMoClipOrder = prop.targetSlowMoClipOrder,
+            targetExcludeClipOrder = prop.targetExcludeClipOrder
+        )
+    }
+
+    fun dismissPendingCommand() {
+        _pendingCommandProposal.value = null
+        _toastMessage.value = "تم إلغاء التعديل المقترح دون المساس بالمشروع."
+    }
+
+    private fun commitCommandEdit(
+        commandText: String,
+        summaryAr: String,
+        changesAr: List<String>,
+        proposedSettings: ProjectSettings,
+        appliedBy: String,
+        targetSlowMoClipOrder: Int?,
+        targetExcludeClipOrder: Int?
+    ) {
+        val prev = _settings.value
+        val prevPlan = _currentPlan.value
+        val prevPlanJson = prevPlan?.let { CinemaDirectorPlanner.serializePlanJson(it) }
+
+        // Save previous color / music snapshots so "ارجع للألوان السابقة" works deterministically!
+        if (proposedSettings.style != prev.style || proposedSettings.lutStrength != prev.lutStrength) {
+            lastColorSnapshot = prev.style to prev.lutStrength
+        }
+        if (proposedSettings.musicTrack != prev.musicTrack) {
+            lastMusicSnapshot = prev.musicTrack
+        }
+
+        // Record history & clear redo stack on fresh edit
+        val entry = CommandHistoryEntry(
+            commandText = commandText,
+            summaryAr = summaryAr,
+            timestampMs = System.currentTimeMillis(),
+            previousSettings = prev,
+            changesAr = changesAr,
+            appliedBy = appliedBy,
+            previousPlanJson = prevPlanJson
+        )
+        _commandHistory.value = listOf(entry) + _commandHistory.value.take(24)
+        commandRedoStack.clear()
+        _canRedoCommand.value = false
+        _pendingCommandProposal.value = null
+
+        // Auto-save settings inside ProjectRepository
+        updateSettings(proposedSettings)
+
+        // Apply clip exclusions if requested
+        targetExcludeClipOrder?.let { ord ->
+            _clips.value.firstOrNull { it.userOrder == ord }?.let { clip ->
+                val next = _clips.value.map { if (it.id == clip.id) it.copy(keepPriority = ClipKeepPriority.EXCLUDED) else it }
+                commitClips(next)
+            }
+        }
+
+        // Requirement #4: Targeted patch on existing EditPlan WITHOUT re-analyzing or re-rendering full video!
+        val needsStructuralRebuild = targetExcludeClipOrder != null ||
+            proposedSettings.productionMode != prev.productionMode ||
+            proposedSettings.pacing != prev.pacing ||
+            proposedSettings.targetDurationSec != prev.targetDurationSec ||
+            proposedSettings.smartHook != prev.smartHook ||
+            proposedSettings.transitionIntensity != prev.transitionIntensity
+
+        if (prevPlan != null) {
+            if (needsStructuralRebuild) {
+                rebuildPlanIfAnalyzed()
+            } else {
+                // Fast in-place EditPlan patch preserving every prior shot trim/order!
+                val patchedClips = prevPlan.clips.map { d ->
+                    var nd = d
+                    if (targetSlowMoClipOrder != null && d.userOrder == targetSlowMoClipOrder) {
+                        nd = nd.copy(speed = 0.65f, speedRampLabelAr = "حركة بطيئة بطلبك 0.65×")
+                    }
+                    if (proposedSettings.style != prev.style) {
+                        nd = nd.copy(styleId = proposedSettings.style.id)
+                    }
+                    if (proposedSettings.lutStrength != prev.lutStrength) {
+                        nd = nd.copy(lutStrength = proposedSettings.lutStrength)
+                    }
+                    if (proposedSettings.zoomIntensity != prev.zoomIntensity && d.zoomJustified) {
+                        val delta = proposedSettings.zoomIntensity - prev.zoomIntensity
+                        nd = nd.copy(zoomEnd = (d.zoomEnd + delta * 0.14f).coerceIn(1.0f, 1.24f))
+                    }
+                    nd
+                }
+                val patchedPlan = prevPlan.copy(
+                    style = proposedSettings.style,
+                    lutStrength = proposedSettings.lutStrength,
+                    musicTrack = proposedSettings.musicTrack,
+                    musicTitle = proposedSettings.musicTitle ?: proposedSettings.musicTrack.labelAr,
+                    musicVolume = proposedSettings.musicVolume,
+                    originalVolume = proposedSettings.originalVolume,
+                    keepOriginalAudio = proposedSettings.keepOriginalAudio,
+                    enableCameraMotion = proposedSettings.enableCameraMotion,
+                    enableCinemaBars = proposedSettings.enableCinemaBars,
+                    shaderFx = proposedSettings.shaderFx,
+                    clips = patchedClips
+                )
+                pushUndo(prevPlan)
+                _currentPlan.value = patchedPlan
+                val json = CinemaDirectorPlanner.serializePlanJson(patchedPlan)
+                _lastPlanJson.value = json
+                repo.saveLastPlanJson(json)
+            }
+        }
+        if (proposedSettings.musicTrack != prev.musicTrack) {
+            analyzeSelectedMusicInBackground(proposedSettings.musicTrack, proposedSettings.musicUriString)
+        }
+        _toastMessage.value = summaryAr
     }
 
     fun undoLastCommand() {
         val list = _commandHistory.value
-        val latest = list.firstOrNull() ?: return
+        val latest = list.firstOrNull { !it.isClarification } ?: run {
+            _toastMessage.value = "لا يوجد تعديل سابق للتراجع عنه."
+            return
+        }
+        val currentBeforeUndo = _settings.value
+        commandRedoStack.addLast(latest to currentBeforeUndo)
+        _canRedoCommand.value = commandRedoStack.isNotEmpty()
         updateSettings(latest.previousSettings)
-        _commandHistory.value = list.drop(1)
-        rebuildPlanIfAnalyzed()
-        _toastMessage.value = "تم التراجع عن آخر أمر."
+        _commandHistory.value = list.filterNot { it === latest }
+        if (undoStack.isNotEmpty()) {
+            _currentPlan.value?.let { redoStack.addLast(it) }
+            val restored = undoStack.removeLast()
+            _currentPlan.value = restored
+            val json = CinemaDirectorPlanner.serializePlanJson(restored)
+            _lastPlanJson.value = json
+            repo.saveLastPlanJson(json)
+            refreshUndoFlags()
+        } else {
+            rebuildPlanIfAnalyzed()
+        }
+        _toastMessage.value = "تم التراجع عن «${latest.commandText}» وحفظ المشروع."
+    }
+
+    fun redoLastCommand() {
+        if (commandRedoStack.isEmpty()) {
+            _toastMessage.value = "لا يوجد تعديل لإعادته."
+            return
+        }
+        val (entry, nextSettings) = commandRedoStack.removeLast()
+        _canRedoCommand.value = commandRedoStack.isNotEmpty()
+        _commandHistory.value = listOf(entry) + _commandHistory.value.take(24)
+        updateSettings(nextSettings)
+        if (redoStack.isNotEmpty()) {
+            _currentPlan.value?.let { undoStack.addLast(it) }
+            val restored = redoStack.removeLast()
+            _currentPlan.value = restored
+            val json = CinemaDirectorPlanner.serializePlanJson(restored)
+            _lastPlanJson.value = json
+            repo.saveLastPlanJson(json)
+            refreshUndoFlags()
+        } else {
+            rebuildPlanIfAnalyzed()
+        }
+        _toastMessage.value = "تمت إعادة تطبيق «${entry.commandText}»."
     }
 
     // ---- Section 16: Timeline Shot Editing + Undo/Redo ----
@@ -788,6 +1015,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             else -> "تم تعزيز التحليل بـ Gemini ($geminiCount/${currentClips.size}) باستخدام إطارات صغيرة فقط."
         }
 
+        val studiedProfiles = _references.value.mapNotNull { if (it.status == StudyStatus.COMPLETED) it.profile else null }
         val (built, json) = if (currentSettings.enableHollywoodEngine) {
             HollywoodAiDirectorEngine.directAndValidate(
                 clips = currentClips,
@@ -797,7 +1025,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 geminiUsedCount = geminiCount,
                 privacyNoteAr = privacyNote,
                 versionPreset = preset,
-                lutFilePath = currentSettings.customLutUriString
+                lutFilePath = currentSettings.customLutUriString,
+                learnedProfiles = studiedProfiles,
+                learnedRules = _brainRules.value
             )
         } else {
             CinemaDirectorPlanner.buildAndValidatePlan(
@@ -822,6 +1052,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val currentClips = _clips.value
         if (currentAnalyses.isEmpty() || currentClips.isEmpty()) return
         val s = _settings.value
+        val studiedProfiles = _references.value.mapNotNull { if (it.status == StudyStatus.COMPLETED) it.profile else null }
         val (built, json) = if (s.enableHollywoodEngine) {
             HollywoodAiDirectorEngine.directAndValidate(
                 clips = currentClips,
@@ -831,7 +1062,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 geminiUsedCount = currentAnalyses.count { it.analyzedBy.contains("gemini") },
                 privacyNoteAr = _currentPlan.value?.privacyNoteAr ?: "تحليل محلي داخل الهاتف.",
                 versionPreset = s.versionPreset,
-                lutFilePath = s.customLutUriString
+                lutFilePath = s.customLutUriString,
+                learnedProfiles = studiedProfiles,
+                learnedRules = _brainRules.value
             )
         } else {
             CinemaDirectorPlanner.buildAndValidatePlan(
@@ -1028,7 +1261,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // =========================================================================
-    // AI FILM ACADEMY + MY DIRECTOR'S BRAIN + GLOBAL CINEMATIC LUT LIBRARY
+    // AI FILM ACADEMY + MY DIRECTOR'S BRAIN (SQLite v6.0) + GLOBAL LUT LIBRARY
     // =========================================================================
     fun addReferenceFilm(uri: Uri, school: CinemaSchool, title: String, description: String, notes: String) {
         if (_references.value.size >= 60) {
@@ -1042,15 +1275,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             try {
+                inspector.tryPersistReadPermission(uri)
                 val info = withContext(Dispatchers.IO) {
                     inspector.inspectVideo(uri, 1, existingId = "ref_${System.currentTimeMillis().toString().takeLast(6)}")
                 }
+                val cleanDisplay = title.trim().ifBlank { info.displayName }
+                val initialStages = StudyStageId.entries.map { StudyStageProgress(it, "pending", 0, "") }
                 val item = ReferenceFilmItem(
                     id = info.id,
                     uriString = uriStr,
                     isExternalLink = false,
                     fileName = info.displayName,
-                    displayTitle = title.ifBlank { info.displayName },
+                    displayTitle = cleanDisplay,
                     description = description.trim(),
                     userLikedNotes = notes.trim(),
                     school = school,
@@ -1060,11 +1296,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     height = info.height,
                     fps = info.fps,
                     thumbnailPath = info.thumbnailPath,
-                    status = StudyStatus.QUEUED
+                    status = StudyStatus.QUEUED,
+                    stages = initialStages
                 )
-                val next = listOf(item) + _references.value
-                commitReferences(next)
-                _toastMessage.value = "أُضيف المرجع «${item.displayTitle}» إلى قائمة الدراسة."
+                withContext(Dispatchers.IO) { academyRepo.upsertReference(item) }
+                refreshAcademyFromDb()
+                _toastMessage.value = "أُضيف المرجع «${item.cleanTitleAr}» إلى قائمة الدراسة."
                 startStudyQueue()
             } catch (e: Exception) {
                 _toastMessage.value = e.message ?: "تعذّرت إضافة الفيديو المرجعي."
@@ -1083,31 +1320,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _isStudyingQueue.value = true
             try {
                 for (target in pending) {
-                    updateRef(target.id) { it.copy(status = StudyStatus.STUDYING, progressPct = 10, errorMsg = null) }
+                    val studying = target.copy(status = StudyStatus.STUDYING, progressPct = 5, errorMsg = null)
+                    withContext(Dispatchers.IO) { academyRepo.upsertReference(studying) }
+                    _references.value = _references.value.map { if (it.id == target.id) studying else it }
                     try {
                         val (profile, rules) = withContext(Dispatchers.IO) {
-                            academyEngine.studyReferenceFilm(target) { pct ->
-                                updateRef(target.id) { it.copy(progressPct = pct) }
+                            academyEngine.studyReferenceFilm(studying) { stages, overallPct ->
+                                academyRepo.saveStages(target.id, stages)
+                                val live = _references.value.map {
+                                    if (it.id == target.id) it.copy(status = StudyStatus.STUDYING, progressPct = overallPct, stages = stages) else it
+                                }
+                                _references.value = live
                             }
                         }
                         val similar = academyEngine.findSimilarReferenceTitle(profile, _references.value)
-                        updateRef(target.id) {
-                            it.copy(
-                                status = StudyStatus.COMPLETED,
-                                progressPct = 100,
-                                profile = profile,
-                                similarToRefTitle = similar
-                            )
+                        // Atomic SQLite commit: studiedFilmsCount ONLY increments if profile & rules commit!
+                        withContext(Dispatchers.IO) {
+                            academyRepo.commitCompletedStudy(target.id, profile, rules, similar)
                         }
-                        val mergedRules = _brainRules.value.filterNot { r -> r.id.startsWith("rule_${target.id}") } + rules
-                        _brainRules.value = mergedRules
-                        academyRepo.saveBrainRules(mergedRules)
-                        refreshBrainStats()
+                        refreshAcademyFromDb()
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
                     } catch (e: Exception) {
-                        updateRef(target.id) { it.copy(status = StudyStatus.ERROR, errorMsg = e.message) }
+                        val failed = studying.copy(status = StudyStatus.ERROR, errorMsg = e.message)
+                        withContext(Dispatchers.IO) { academyRepo.upsertReference(failed) }
+                        refreshAcademyFromDb()
                     }
                 }
-                _toastMessage.value = "اكتملت دراسة المراجع وتحديث ذاكرة المخرج!"
+                _toastMessage.value = "اكتملت دراسة المراجع وتحديث ذاكرة المخرج في SQLite!"
             } finally {
                 _isStudyingQueue.value = false
             }
@@ -1118,31 +1358,60 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         studyJob?.cancel()
         studyJob = null
         _isStudyingQueue.value = false
-        val updated = _references.value.map {
-            if (it.status == StudyStatus.STUDYING) it.copy(status = StudyStatus.PAUSED) else it
+        viewModelScope.launch(Dispatchers.IO) {
+            _references.value.filter { it.status == StudyStatus.STUDYING }.forEach {
+                academyRepo.upsertReference(it.copy(status = StudyStatus.PAUSED))
+            }
+            refreshAcademyFromDb()
         }
-        commitReferences(updated)
         _toastMessage.value = "تم إيقاف الدراسة مؤقتًا — يمكنك الاستكمال بأي وقت."
     }
 
     fun reanalyzeReference(refId: String) {
-        updateRef(refId) { it.copy(status = StudyStatus.QUEUED, progressPct = 0, errorMsg = null) }
-        startStudyQueue()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { academyRepo.resetReferenceForReanalysis(refId) }
+            refreshAcademyFromDb()
+            startStudyQueue()
+        }
     }
 
     fun toggleFavoriteReference(refId: String) {
-        updateRef(refId) { it.copy(isFavorite = !it.isFavorite) }
+        val cur = _references.value.firstOrNull { it.id == refId } ?: return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { academyRepo.upsertReference(cur.copy(isFavorite = !cur.isFavorite)) }
+            refreshAcademyFromDb()
+        }
     }
 
     fun deleteReference(refId: String) {
         val target = _references.value.firstOrNull { it.id == refId } ?: return
-        viewModelScope.launch(Dispatchers.IO) { inspector.cleanupThumbnail(target.thumbnailPath) }
-        commitReferences(_references.value.filterNot { it.id == refId })
-        val nextRules = _brainRules.value.filterNot { it.id.startsWith("rule_$refId") }
-        _brainRules.value = nextRules
-        academyRepo.saveBrainRules(nextRules)
-        refreshBrainStats()
-        _toastMessage.value = "تم حذف المرجع وقواعده بالكامل."
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                inspector.cleanupThumbnail(target.thumbnailPath)
+                academyRepo.deleteReferenceIsolated(refId)
+            }
+            // Clear deleted ref from active styleMix slots safely
+            val m = _styleMix.value
+            val cleaned = m.copy(
+                colorRefId = m.colorRefId?.takeIf { it != refId },
+                transitionRefId = m.transitionRefId?.takeIf { it != refId },
+                pacingRefId = m.pacingRefId?.takeIf { it != refId },
+                storyRefId = m.storyRefId?.takeIf { it != refId },
+                audioRefId = m.audioRefId?.takeIf { it != refId },
+                motionRefId = m.motionRefId?.takeIf { it != refId },
+                fxRefId = m.fxRefId?.takeIf { it != refId }
+            )
+            if (cleaned != m) updateStyleMix(cleaned)
+            refreshAcademyFromDb()
+            _toastMessage.value = "تم حذف المرجع وقواعده المرتبطة فقط دون التأثير على غيره."
+        }
+    }
+
+    // Searchable SQLite Cinematic Knowledge Base
+    fun searchBrain(query: String, school: CinemaSchool? = _brainSearchSchool.value) {
+        _brainSearchQuery.value = query
+        _brainSearchSchool.value = school
+        _brainSearchResults.value = academyRepo.searchBrainRules(query, school)
     }
 
     fun applyReferenceStyleToProject(ref: ReferenceFilmItem) {
@@ -1168,7 +1437,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         )
         rebuildPlanIfAnalyzed()
-        _toastMessage.value = "تم استدعاء بصمة «${ref.displayTitle}» وتطبيقها على المشروع!"
+        _toastMessage.value = "تم استدعاء بصمة «${ref.cleanTitleAr}» وتطبيقها على المشروع!"
     }
 
     fun applyAcademySchoolBest(school: CinemaSchool) {
@@ -1181,15 +1450,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         applyReferenceStyleToProject(best)
     }
 
+    // Pro 7-Slot Mix Cinematic Styles Builder + AI Director Optimization + Presets
     fun updateStyleMix(config: StyleMixConfig) {
         _styleMix.value = config
+        refreshMixPreview(applyAiOptimize = false)
     }
 
-    fun applyMixedStyles() {
-        val next = academyEngine.applyStyleMixToSettings(_settings.value, _styleMix.value, _references.value)
+    fun refreshMixPreview(applyAiOptimize: Boolean = false) {
+        val (_, summary) = academyEngine.buildMixPreview(_settings.value, _styleMix.value, _references.value, applyAiOptimize)
+        _mixPreview.value = summary
+    }
+
+    fun applyMixedStyles(applyAiOptimize: Boolean = false) {
+        val (next, summary) = academyEngine.buildMixPreview(_settings.value, _styleMix.value, _references.value, applyAiOptimize)
+        _mixPreview.value = summary
         updateSettings(next)
+        analyzeSelectedMusicInBackground(next.musicTrack, next.musicUriString)
         rebuildPlanIfAnalyzed()
-        _toastMessage.value = "تم دمج الأساليب المختارة وتطبيقها على المخرج الذكي!"
+        _toastMessage.value = if (applyAiOptimize) {
+            "تم تحسين التوازن الفني وتطبيق البصمة المدمجة على المخرج الذكي!"
+        } else {
+            "تم دمج العناصر السبعة وتطبيقها على المخرج الذكي!"
+        }
+    }
+
+    fun saveMixAsPreset(name: String, descAr: String = "") {
+        val cleanName = name.trim().ifBlank { "بصمتي السينمائية #${_presets.value.size + 1}" }
+        val summary = _mixPreview.value?.summaryAr ?: "تركيبة مخصصة من مدرسة المخرج"
+        val preset = CinematicPreset(
+            id = "preset_${System.currentTimeMillis().toString().takeLast(6)}",
+            name = cleanName,
+            descAr = descAr.trim().ifBlank { summary },
+            mix = _styleMix.value
+        )
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { academyRepo.savePreset(preset) }
+            refreshAcademyFromDb()
+            _toastMessage.value = "تم حفظ «$cleanName» كـ Cinematic Preset!"
+        }
+    }
+
+    fun applyPreset(preset: CinematicPreset) {
+        _styleMix.value = preset.mix
+        applyMixedStyles(applyAiOptimize = true)
+        _toastMessage.value = "تم تطبيق القالب «${preset.name}»!"
+    }
+
+    fun deletePreset(presetId: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { academyRepo.deletePreset(presetId) }
+            refreshAcademyFromDb()
+            _toastMessage.value = "تم حذف القالب."
+        }
     }
 
     // ---- GLOBAL CINEMATIC LUT LIBRARY ----
@@ -1228,10 +1540,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         importedAtMs = System.currentTimeMillis()
                     )
                 )
-                val next = listOf(item) + _userLuts.value
-                _userLuts.value = next
-                academyRepo.saveUserLuts(next)
-                refreshBrainStats()
+                withContext(Dispatchers.IO) { academyRepo.saveUserLut(item) }
+                refreshAcademyFromDb()
                 _toastMessage.value = "تم استيراد الفلتر «$title» (${fmt.ext.uppercase()})!"
             } catch (e: Exception) {
                 _toastMessage.value = e.message ?: "تعذّر استيراد ملف LUT."
@@ -1240,11 +1550,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun applyLibraryLut(item: LutLibraryItem) {
-        if (!item.localFilePath.isNullOrBlank()) {
+        val rawPath = item.localFilePath
+        if (!rawPath.isNullOrBlank()) {
+            val resolvedRef = when {
+                rawPath.startsWith("asset://") || rawPath.startsWith("file://") || rawPath.startsWith("content://") -> rawPath
+                else -> "file://$rawPath"
+            }
             updateSettings(
                 _settings.value.copy(
                     style = CinematicStyle.CUSTOM_LUT,
-                    customLutUriString = "file://${item.localFilePath}",
+                    customLutUriString = resolvedRef,
                     customLutName = item.name,
                     enableColorGrading = true
                 )
@@ -1298,10 +1613,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         importedAtMs = System.currentTimeMillis()
                     )
                 )
-                val next = listOf(item) + _userLuts.value
-                _userLuts.value = next
-                academyRepo.saveUserLuts(next)
-                refreshBrainStats()
+                withContext(Dispatchers.IO) { academyRepo.saveUserLut(item) }
+                refreshAcademyFromDb()
                 applyLibraryLut(item)
                 _toastMessage.value = "تم توليد وحفظ ملف «${spec.name}.cube» (17³) وتطبيقه!"
             } catch (e: Exception) {
@@ -1312,31 +1625,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteUserLut(lutId: String) {
         val target = _userLuts.value.firstOrNull { it.id == lutId } ?: return
-        academyRepo.deleteUserLutFile(target.localFilePath)
-        val next = _userLuts.value.filterNot { it.id == lutId }
-        _userLuts.value = next
-        academyRepo.saveUserLuts(next)
-        refreshBrainStats()
-        _toastMessage.value = "تم حذف الفلتر وملفه نهائيًا."
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { academyRepo.deleteUserLut(lutId, target.localFilePath) }
+            refreshAcademyFromDb()
+            _toastMessage.value = "تم حذف الفلتر وملفه نهائيًا."
+        }
     }
 
     fun toggleFavoriteLut(lutId: String) {
         _favLutIds.value = academyRepo.toggleFavoriteLut(lutId)
     }
 
-    private fun updateRef(refId: String, updater: (ReferenceFilmItem) -> ReferenceFilmItem) {
-        val next = _references.value.map { if (it.id == refId) updater(it) else it }
-        commitReferences(next)
-    }
-
-    private fun commitReferences(list: List<ReferenceFilmItem>) {
-        _references.value = list
-        academyRepo.saveReferences(list)
-        refreshBrainStats()
-    }
-
-    private fun refreshBrainStats() {
-        _brainStats.value = academyRepo.computeBrainStats(_references.value, _brainRules.value, _userLuts.value)
+    private fun refreshAcademyFromDb() {
+        val refs = academyRepo.loadReferences()
+        _references.value = refs
+        _brainRules.value = academyRepo.loadBrainRules()
+        _brainSearchResults.value = academyRepo.searchBrainRules(_brainSearchQuery.value, _brainSearchSchool.value)
+        _userLuts.value = academyRepo.loadUserLuts()
+        _presets.value = academyRepo.loadPresets()
+        _brainStats.value = academyRepo.computeBrainStats()
+        _readinessReport.value = academyRepo.computeReadinessReport(refs)
     }
 
     companion object {

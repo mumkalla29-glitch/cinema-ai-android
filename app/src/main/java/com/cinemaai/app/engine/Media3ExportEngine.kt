@@ -63,19 +63,9 @@ class Media3ExportEngine(private val context: Context) {
         val outW = if (proxyMode) ((plan.targetWidth * 480) / maxOf(plan.targetWidth, plan.targetHeight)).coerceAtLeast(320).let { (it / 2) * 2 } else plan.targetWidth
         val outH = if (proxyMode) ((plan.targetHeight * 480) / maxOf(plan.targetWidth, plan.targetHeight)).coerceAtLeast(320).let { (it / 2) * 2 } else plan.targetHeight
 
-        // Optional custom .cube / .3dl 3D LUT atlas
+        // Optional custom or built-in .cube / .3dl 3D LUT atlas (supports asset://, file://, content://)
         val lutBitmap: Bitmap? = if (!plan.lutPath.isNullOrBlank()) {
-            try {
-                val p = plan.lutPath
-                if (p.startsWith("/") || p.startsWith("file://")) {
-                    val f = if (p.startsWith("file://")) File(Uri.parse(p).path ?: "") else File(p)
-                    if (f.exists()) LutLibraryEngine.parseAnyLutFromFile(f).atlasBitmap else null
-                } else {
-                    CubeLutParser.parseCubeFromUri(context, Uri.parse(p)).atlasBitmap
-                }
-            } catch (_: Exception) {
-                null
-            }
+            LutLibraryEngine.parseLutFromRef(context, plan.lutPath)?.atlasBitmap
         } else null
 
         val musicUri = resolveMusicUri(plan)

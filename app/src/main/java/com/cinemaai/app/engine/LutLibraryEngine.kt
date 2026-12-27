@@ -75,12 +75,12 @@ object LutLibraryEngine {
         val now = 1735257600000L
         fun builtin(id: String, name: String, cat: LutCategory, desc: String, colors: List<Long>, styleId: String) =
             LutLibraryItem(
-                id = id, name = name, category = cat, format = LutFormat.BUILTIN_SHADER,
+                id = id, name = name, category = cat, format = LutFormat.CUBE,
                 descriptionAr = desc, previewColors = colors, mappedStyleId = styleId,
-                localFilePath = null,
+                localFilePath = "asset://luts/$id.cube",
                 license = LutLicenseInfo(
-                    sourceName = "CINEMA AI Built-in", sourceUrl = "",
-                    author = "CINEMA AI Studio", licenseType = "مدمج مجاني للاستخدام التجاري",
+                    sourceName = "CINEMA AI Built-in (.CUBE 17³)", sourceUrl = "",
+                    author = "CINEMA AI Studio", licenseType = "ملف .CUBE حقيقي مدمج مجاني",
                     commercialAllowed = true, redistributionAllowed = false,
                     priceLabel = "مجاني مدمج", importedAtMs = now
                 )
@@ -126,6 +126,54 @@ object LutLibraryEngine {
             builtin("lut_com_auto", "Automotive Cinema", LutCategory.COMMERCIAL, "تباين حاد ولمعان معدني للسيارات", listOf(0xFF0E141C, 0xFF3A4F63, 0xFFE07A2E), "teal_orange"),
             builtin("lut_com_bw", "Timeless Monochrome", LutCategory.COMMERCIAL, "أبيض وأسود سينمائي فاخر", listOf(0xFF070709, 0xFF52525B, 0xFFE4E4E7), "bw_classic")
         )
+    }
+
+    /**
+     * Load a REAL 3D LUT from either bundled asset://luts/<id>.cube, file://, or absolute path!
+     */
+    fun parseLutFromRef(context: Context, pathOrUri: String): CubeLutParser.ParsedLut? {
+        return runCatching {
+            when {
+                pathOrUri.startsWith("asset://") -> {
+                    val assetRel = pathOrUri.removePrefix("asset://")
+                    val temp = File(context.cacheDir, "tmp_${assetRel.substringAfterLast('/')}")
+                    context.assets.open(assetRel).use { inp -> FileOutputStream(temp).use { out -> inp.copyTo(out) } }
+                    parseAnyLutFromFile(temp).also { temp.delete() }
+                }
+                pathOrUri.startsWith("file://") -> parseAnyLutFromFile(File(Uri.parse(pathOrUri).path ?: ""))
+                pathOrUri.startsWith("/") -> parseAnyLutFromFile(File(pathOrUri))
+                else -> CubeLutParser.parseCubeFromUri(context, Uri.parse(pathOrUri))
+            }
+        }.getOrNull()
+    }
+
+    /**
+     * Real pixel-by-pixel Before/After LUT preview applied directly on the thumbnail Bitmap!
+     */
+    fun applyLutToBitmapPreview(src: Bitmap, lut: CubeLutParser.ParsedLut, strength: Float): Bitmap {
+        val w = src.width.coerceAtMost(280)
+        val h = ((src.height * w) / src.width.coerceAtLeast(1)).coerceAtLeast(1)
+        val small = Bitmap.createScaledBitmap(src, w, h, true)
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val n = lut.size
+        val atlas = lut.atlasBitmap
+        val s = strength.coerceIn(0f, 1f)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val px = small.getPixel(x, y)
+                val r = Color.red(px); val g = Color.green(px); val b = Color.blue(px)
+                val ri = ((r / 255f) * (n - 1)).roundToInt().coerceIn(0, n - 1)
+                val gi = ((g / 255f) * (n - 1)).roundToInt().coerceIn(0, n - 1)
+                val bi = ((b / 255f) * (n - 1)).roundToInt().coerceIn(0, n - 1)
+                val lp = atlas.getPixel(bi * n + ri, gi)
+                val nr = (r + (Color.red(lp) - r) * s).roundToInt().coerceIn(0, 255)
+                val ng = (g + (Color.green(lp) - g) * s).roundToInt().coerceIn(0, 255)
+                val nb = (b + (Color.blue(lp) - b) * s).roundToInt().coerceIn(0, 255)
+                out.setPixel(x, y, Color.rgb(nr, ng, nb))
+            }
+        }
+        if (small !== src) small.recycle()
+        return out
     }
 
     /**

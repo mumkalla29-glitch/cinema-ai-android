@@ -786,11 +786,37 @@ data class ExportResult(
     val plan: EditPlan
 )
 
+enum class CommandIntentAction {
+    APPLY_EDIT,
+    UNDO,
+    REDO,
+    RESTORE_PREV_COLORS,
+    RESTORE_PREV_MUSIC,
+    CLARIFY
+}
+
 data class CommandHistoryEntry(
     val commandText: String,
     val summaryAr: String,
     val timestampMs: Long,
-    val previousSettings: ProjectSettings
+    val previousSettings: ProjectSettings,
+    val changesAr: List<String> = emptyList(),
+    val appliedBy: String = "local_nlp",
+    val previousPlanJson: String? = null,
+    val isClarification: Boolean = false
+)
+
+data class PendingCommandProposal(
+    val commandText: String,
+    val summaryAr: String,
+    val changesAr: List<String>,
+    val proposedSettings: ProjectSettings,
+    val appliedBy: String,
+    val isClarificationOnly: Boolean = false,
+    val clarificationOptions: List<String> = emptyList(),
+    val targetSlowMoClipOrder: Int? = null,
+    val targetExcludeClipOrder: Int? = null,
+    val isMajorChange: Boolean = false
 )
 
 sealed interface PipelineState {

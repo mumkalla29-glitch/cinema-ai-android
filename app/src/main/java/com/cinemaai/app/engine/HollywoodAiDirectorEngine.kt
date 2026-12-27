@@ -36,7 +36,9 @@ object HollywoodAiDirectorEngine {
         geminiUsedCount: Int,
         privacyNoteAr: String,
         versionPreset: ExportVersionPreset = settings.versionPreset,
-        lutFilePath: String? = null
+        lutFilePath: String? = null,
+        learnedProfiles: List<ReferenceStyleProfile> = emptyList(),
+        learnedRules: List<ExtractedCinemaRule> = emptyList()
     ): Pair<EditPlan, String> {
 
         // Build honest v3.0 baseline FIRST for real side-by-side comparison on the exact same clips!
@@ -53,6 +55,24 @@ object HollywoodAiDirectorEngine {
             ).first
         }.getOrNull()
 
+        // Consult real SQLite Cinematic Memory (MY DIRECTOR'S BRAIN) for matching references
+        val targetSchoolId = when (settings.productionMode) {
+            ProductionMode.WEDDING_EVENTS -> CinemaSchool.WEDDING.id
+            ProductionMode.NATURE_TRAVEL -> CinemaSchool.NATURE.id
+            ProductionMode.YOUTH_ADVENTURE -> CinemaSchool.ADVENTURE.id
+            ProductionMode.DOCUMENTARY -> CinemaSchool.DOCUMENTARY.id
+            ProductionMode.LUXURY_CINEMA -> CinemaSchool.LUXURY.id
+            else -> CinemaSchool.HOLLYWOOD.id
+        }
+        val matchedBrainProfiles = learnedProfiles.filter { it.school.id == targetSchoolId }
+            .ifEmpty { learnedProfiles }
+            .sortedByDescending { it.hookStrength }
+            .take(2)
+        val topBrainProfile = matchedBrainProfiles.firstOrNull()
+        val matchedBrainRules = learnedRules.filter { r ->
+            matchedBrainProfiles.any { it.refId == r.sourceRefId }
+        }
+
         // Agent 1: Lead Director — propose 3+ Creative Visions & resolve template/vision
         val template = GlobalFilmTemplate.fromId(settings.globalTemplateId)
         val proposedVisions = proposeCreativeVisions(analyses, settings)
@@ -63,6 +83,7 @@ object HollywoodAiDirectorEngine {
             settings.style != CinematicStyle.AUTO -> settings.style
             template != null -> CinematicStyle.fromId(template.styleId)
             settings.referenceProfile != null -> CinematicStyle.fromId(settings.referenceProfile.inferredStyleId)
+            topBrainProfile != null -> CinematicStyle.fromId(topBrainProfile.recommendedStyleId)
             else -> CinematicStyle.fromId(chosenVision.styleId)
         }
         val activeStyleId = if (settings.enableColorGrading) resolvedStyle.id else CinematicStyle.CLEAN_NATURAL.id
@@ -71,6 +92,8 @@ object HollywoodAiDirectorEngine {
             settings.trailerDuration != TrailerDurationChoice.OFF -> EditPacing.DYNAMIC
             versionPreset.pacingOverride != null -> versionPreset.pacingOverride
             template != null -> template.pacing
+            topBrainProfile != null && settings.pacing == EditPacing.BALANCED ->
+                EditPacing.entries.firstOrNull { it.id == topBrainProfile.pacingId } ?: settings.pacing
             else -> settings.pacing
         }
         val effectiveMusic = when {
@@ -190,6 +213,10 @@ object HollywoodAiDirectorEngine {
         }
 
         // Build transparent 11-agent reports (every agent states its REAL live decision!)
+        val brainSourceNoteAr = if (matchedBrainProfiles.isNotEmpty()) {
+            "استُلهم من مراجعك: ${matchedBrainProfiles.joinToString(" • ") { it.title }} (${matchedBrainRules.size} قواعد)"
+        } else null
+
         val agentReports = buildCrewReports(
             chosenVision = chosenVision,
             template = template,
@@ -205,7 +232,8 @@ object HollywoodAiDirectorEngine {
             tunedFx = tunedFx,
             criticReport = criticReport,
             qualityTier = settings.qualityTier,
-            privacyNoteAr = privacyNoteAr
+            privacyNoteAr = privacyNoteAr,
+            brainSourceNoteAr = brainSourceNoteAr
         )
 
         val hollywoodReport = HollywoodProductionReport(
@@ -234,7 +262,7 @@ object HollywoodAiDirectorEngine {
         val finalPlan = EditPlan(
             engine = if (geminiUsedCount > 0) "hollywood_gemini_v4" else "hollywood_director_v4",
             privacyNoteAr = privacyNoteAr,
-            directorSummaryAr = "Hollywood AI Director (${chosenVision.labelAr}): ${refinedDecisions.size} لقطات • ${heroOrders.size} لقطة بطلة • ${refinedDecisions.count { it.transitionKind == TransitionKind.HARD_CUT }}/${refinedDecisions.size} قطع مباشر نظيف • جودة الناقد ${criticReport.finalScore}/100.",
+            directorSummaryAr = "Hollywood AI Director (${chosenVision.labelAr}): ${refinedDecisions.size} لقطات • ${heroOrders.size} لقطة بطلة • ${refinedDecisions.count { it.transitionKind == TransitionKind.HARD_CUT }}/${refinedDecisions.size} قطع مباشر نظيف • جودة الناقد ${criticReport.finalScore}/100${if (brainSourceNoteAr != null) " • $brainSourceNoteAr" else ""}.",
             style = resolvedStyle,
             targetWidth = targetW,
             targetHeight = targetH,
@@ -253,11 +281,12 @@ object HollywoodAiDirectorEngine {
             rawClipCount = clips.size,
             clips = refinedDecisions,
             validationPassed = refinedDecisions.all { it.trimStartMs >= 0L && it.trimEndMs <= it.sourceDurationMs && it.trimEndMs > it.trimStartMs },
-            validationChecks = listOf(
+            validationChecks = listOfNotNull(
                 "تعاون 12 وحدة سينمائية متخصصة في خطة واحدة متماسكة",
                 "مقارنة حقيقية مع محرك v3.0 على نفس المقاطع",
                 "توحيد ألوان متناسق بين المشاهد (Exposure + WB + Sat + Contrast)",
-                "ضبط تلقائي للانتقالات والزوم وتجنّب الإفراط في المؤثرات"
+                "ضبط تلقائي للانتقالات والزوم وتجنّب الإفراط في المؤثرات",
+                brainSourceNoteAr
             ),
             productionMode = settings.productionMode,
             versionPreset = versionPreset,
@@ -1248,9 +1277,10 @@ object HollywoodAiDirectorEngine {
         tunedFx: AdvancedShaderFxConfig,
         criticReport: CriticReviewReport,
         qualityTier: HollywoodQualityTier,
-        privacyNoteAr: String
+        privacyNoteAr: String,
+        brainSourceNoteAr: String? = null
     ): List<AgentReport> = listOf(
-        AgentReport(AgentRole.LEAD_DIRECTOR, chosenVision.labelAr, template?.philosophyAr ?: chosenVision.conceptAr, 94, template?.labelAr ?: "مخصص"),
+        AgentReport(AgentRole.LEAD_DIRECTOR, chosenVision.labelAr, (template?.philosophyAr ?: chosenVision.conceptAr) + (if (brainSourceNoteAr != null) " • $brainSourceNoteAr" else ""), 94, template?.labelAr ?: "مخصص"),
         AgentReport(AgentRole.STORY_WRITER, "بناء قوس مشاعر متدرج", "افتتاحية → تصاعد → ذروة → نهاية مؤثرة", 90, "${refined.size} لقطات"),
         AgentReport(AgentRole.CINEMATOGRAPHER, "تقييم IQ بـ 12 معيارًا", "تحليل الإضاءة والتكوين والحدة وتأطير الوجوه", 91, "${clips.size} مقاطع"),
         AgentReport(AgentRole.SHOT_SELECTOR, "حذف $excludedCount مكررة/ضعيفة", "اللقطات البطلة: ${heroOrders.joinToString { "#$it" }.ifBlank { "—" }}", 92, "${heroOrders.size} بطلة"),

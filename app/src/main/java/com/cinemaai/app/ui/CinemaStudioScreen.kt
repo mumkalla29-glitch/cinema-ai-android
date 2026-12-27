@@ -45,8 +45,14 @@ fun CinemaStudioScreen(vm: MainViewModel) {
     val userStyle by vm.userStyleProfile.collectAsState()
     val dnaProfiles by vm.dnaProfiles.collectAsState()
     val references by vm.references.collectAsState()
+    val brainRules by vm.brainRules.collectAsState()
     val brainStats by vm.brainStats.collectAsState()
+    val readinessReport by vm.readinessReport.collectAsState()
+    val presets by vm.presets.collectAsState()
+    val brainSearchQuery by vm.brainSearchQuery.collectAsState()
+    val brainSearchResults by vm.brainSearchResults.collectAsState()
     val styleMix by vm.styleMix.collectAsState()
+    val mixPreview by vm.mixPreview.collectAsState()
     val isStudyingQueue by vm.isStudyingQueue.collectAsState()
     val userLuts by vm.userLuts.collectAsState()
     val favLutIds by vm.favLutIds.collectAsState()
@@ -57,6 +63,8 @@ fun CinemaStudioScreen(vm: MainViewModel) {
     val lastPlanJson by vm.lastPlanJson.collectAsState()
     val lastExportResult by vm.lastExportResult.collectAsState()
     val commandHistory by vm.commandHistory.collectAsState()
+    val pendingCommandProposal by vm.pendingCommandProposal.collectAsState()
+    val canRedoCommand by vm.canRedoCommand.collectAsState()
     val canUndo by vm.canUndo.collectAsState()
     val canRedo by vm.canRedo.collectAsState()
     val toastMsg by vm.toastMessage.collectAsState()
@@ -226,7 +234,9 @@ fun CinemaStudioScreen(vm: MainViewModel) {
                     clips = clips,
                     analyses = analyses,
                     plan = currentPlan,
-                    commandHistory = commandHistory
+                    commandHistory = commandHistory,
+                    pendingProposal = pendingCommandProposal,
+                    canRedoCommand = canRedoCommand
                 )
                 StudioTab.HOLLYWOOD -> HollywoodStudioTab(
                     vm = vm,
@@ -239,8 +249,14 @@ fun CinemaStudioScreen(vm: MainViewModel) {
                     settings = settings,
                     clips = clips,
                     references = references,
+                    brainRules = brainRules,
                     brainStats = brainStats,
+                    readinessReport = readinessReport,
+                    presets = presets,
+                    brainSearchQuery = brainSearchQuery,
+                    brainSearchResults = brainSearchResults,
                     styleMix = styleMix,
+                    mixPreview = mixPreview,
                     isStudyingQueue = isStudyingQueue,
                     userLuts = userLuts,
                     favLutIds = favLutIds
