@@ -840,35 +840,80 @@ object CinemaDirectorPlanner {
 
     fun serializePlanJson(plan: EditPlan): String {
         val root = JSONObject().apply {
-            put("planVersion", "4.0-executable-edl")
+            put("planVersion", "5.0-multitrack-edl")
             put("engine", plan.engine)
             put("edlHash", plan.edlHash)
+            put("enginesUsed", JSONArray().apply {
+                put("ShotDetectionEngine(PySceneDetect-BSD3)")
+                put("MusicIntelligenceEngine(beat-synced-edit-MIT)")
+                put("SceneFitScorer(CleanRoom)")
+                put("HollywoodAiDirectorEngine")
+                put("Media3-Transformer-GLES2")
+            })
+            put("directorStyleParameters", JSONObject().apply {
+                put("appliedDna", plan.appliedDnaLabelAr)
+                put("appliedAcademySources", JSONArray().apply { plan.appliedAcademySourcesAr.forEach { put(it) } })
+                put("productionMode", plan.productionMode.id)
+                put("versionPreset", plan.versionPreset.id)
+                put("style", plan.style.id)
+                put("lutStrength", plan.lutStrength)
+                put("lutPath", plan.lutPath ?: JSONObject.NULL)
+                put("pacing", plan.pacing.id)
+                put("cinemaBars", plan.enableCinemaBars)
+                put("reorderedFromImport", plan.reorderedFromImport)
+                put("multiShotExtraCount", plan.multiShotCount)
+            })
+            put("musicTrack", JSONObject().apply {
+                put("id", plan.musicTrack.id)
+                put("title", plan.musicTitle ?: "none")
+                put("continuous", plan.musicContinuous)
+                put("loopMode", plan.musicLoopModeAr)
+                put("bpm", plan.musicBpm)
+                put("volume", plan.musicVolume)
+                put("license", plan.musicLicenseAr)
+            })
+            put("originalAudioTrack", JSONObject().apply {
+                put("enabled", plan.keepOriginalAudio)
+                put("volume", plan.originalVolume)
+                put("ducking", plan.enableAudioDucking)
+                put("windReduction", plan.enableWindReduction)
+                put("speechEnhance", plan.enableAudioEnhance)
+            })
+            put("sfxTrack", JSONObject().apply {
+                put("volume", plan.sfxVolume)
+                put("cueCount", plan.sfxCues.size)
+                put("cues", JSONArray().apply {
+                    plan.sfxCues.forEach { cue ->
+                        put(JSONObject().apply {
+                            put("timestampMs", cue.timestampMs)
+                            put("type", cue.sfxType)
+                            put("label", cue.labelAr)
+                            put("gain", cue.gain)
+                        })
+                    }
+                })
+            })
+            put("beatAlignment", JSONObject().apply {
+                put("enabled", plan.enableBeatSync)
+                put("alignedShotsCount", plan.clips.count { it.beatSynced })
+                put("totalShots", plan.clips.size)
+                put("bpm", plan.musicBpm)
+            })
+            // Backward-compatible flat summary keys
             put("appliedDna", plan.appliedDnaLabelAr)
-            put("appliedAcademySources", JSONArray().apply { plan.appliedAcademySourcesAr.forEach { put(it) } })
             put("reorderedFromImport", plan.reorderedFromImport)
             put("multiShotExtraCount", plan.multiShotCount)
-            put("productionMode", plan.productionMode.id)
-            put("versionPreset", plan.versionPreset.id)
-            put("style", plan.style.id)
-            put("lutStrength", plan.lutStrength)
-            put("lutPath", plan.lutPath ?: JSONObject.NULL)
             put("resolution", "${plan.targetWidth}x${plan.targetHeight}")
             put("targetFps", plan.targetFps)
             put("rawClips", plan.rawClipCount)
             put("totalShots", plan.clips.size)
             put("totalDurationMs", plan.totalDurationMs)
             put("totalDurationSec", plan.totalDurationMs / 1000.0)
-            put("musicTrackId", plan.musicTrack.id)
-            put("music", plan.musicTitle ?: "none")
             put("musicContinuous", plan.musicContinuous)
-            put("musicLoopMode", plan.musicLoopModeAr)
-            put("musicBpm", plan.musicBpm)
-            put("musicLicense", plan.musicLicenseAr)
-            put("cinemaBars", plan.enableCinemaBars)
             put("qcScore", plan.qualityReport?.scoreOutOf100 ?: 0)
             put("validationPassed", plan.validationPassed)
             put("directorSummaryAr", plan.directorSummaryAr)
-            put("shots", JSONArray().apply {
+            val shotsArr = JSONArray().apply {
                 plan.clips.forEach { c ->
                     put(JSONObject().apply {
                         put("shot", c.shotIndex)
@@ -876,6 +921,7 @@ object CinemaDirectorPlanner {
                         put("userOrder", c.userOrder)
                         put("subShotIndex", c.subShotIndex)
                         put("role", c.storyRole.id)
+                        put("emotionalBeat", c.emotionalBeatAr)
                         put("score", c.scoreOutOf100)
                         put("timelineStartMs", c.timelineStartMs)
                         put("timelineEndMs", c.timelineEndMs)
@@ -896,7 +942,9 @@ object CinemaDirectorPlanner {
                         put("reason", c.selectionReasonAr)
                     })
                 }
-            })
+            }
+            put("videoTracks", JSONArray().put(JSONObject().put("trackId", "V1").put("clips", shotsArr)))
+            put("shots", shotsArr)
         }
         return root.toString(2)
     }

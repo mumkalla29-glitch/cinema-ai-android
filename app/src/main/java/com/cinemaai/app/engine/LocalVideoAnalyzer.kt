@@ -212,8 +212,8 @@ class LocalVideoAnalyzer {
             else -> ProductionMode.AUTO_DIRECTOR.id
         }
 
-        // Real Golden Highlight windows across the clip duration
-        val highlightWindows = extractHighlightWindows(clip, stats, pacing)
+        // Real Golden Highlight windows across the clip duration (powered by ShotDetectionEngine!)
+        val highlightWindows = extractHighlightWindows(clip, stats, pacing, frames)
         val bestWindow = highlightWindows.maxByOrNull { it.score }
         val trimStartMs = bestWindow?.startMs ?: computeFallbackTrim(clip.durationMs, peakTimeMs, pacing).first
         val trimEndMs = bestWindow?.endMs ?: computeFallbackTrim(clip.durationMs, peakTimeMs, pacing).second
@@ -394,7 +394,8 @@ class LocalVideoAnalyzer {
     private fun extractHighlightWindows(
         clip: ClipItem,
         stats: List<FrameStats>,
-        pacing: EditPacing
+        pacing: EditPacing,
+        rawFrames: List<SampledFrame> = emptyList()
     ): List<HighlightWindow> {
         val dur = clip.durationMs
         if (dur <= 4200L || stats.size < 3) {
@@ -409,12 +410,41 @@ class LocalVideoAnalyzer {
                 )
             )
         }
+        // Step A: Run real clean-room HSV+Adaptive ShotDetectionEngine (PySceneDetect BSD-3 algorithm)
+        val detectedScenes = if (rawFrames.size >= 3) {
+            ShotDetectionEngine.detectScenes(rawFrames, dur)
+        } else emptyList()
+
         val windowLenMs = when {
             dur >= 25_000L -> (pacing.maxClipSec * 1000f).toLong().coerceIn(2400L, 5200L)
             dur >= 10_000L -> (pacing.maxClipSec * 1000f).toLong().coerceIn(2000L, (dur * 0.42f).toLong())
             else -> (dur * 0.46f).toLong().coerceIn(1800L, 3800L)
         }
         val candidates = mutableListOf<HighlightWindow>()
+
+        // Prefer real detected scene segments first!
+        if (detectedScenes.size >= 2) {
+            for (seg in detectedScenes) {
+                if (seg.durationMs < 1300L) continue
+                val midMs = (seg.startMs + seg.endMs) / 2
+                val segFrames = stats.filter { it.timestampMs in seg.startMs..seg.endMs }.ifEmpty { stats }
+                val avgLumaQ = segFrames.map { (100f - abs(it.avgLuma - 128f) * 0.65f).coerceIn(20f, 100f) }.average().toFloat()
+                val avgSharpQ = segFrames.map { (it.sharpness * 2.6f).coerceIn(20f, 100f) }.average().toFloat()
+                val hasFace = segFrames.any { it.faceCount > 0 }
+                val sc = (avgLumaQ * 0.30f + avgSharpQ * 0.36f + (if (hasFace) 22f else 8f) + seg.cutScore.coerceAtMost(25f) * 0.5f).roundToInt().coerceIn(30, 99)
+                candidates.add(
+                    HighlightWindow(
+                        startMs = seg.startMs,
+                        endMs = seg.endMs,
+                        score = sc,
+                        reasonAr = if (hasFace) "مشهد مكتشف (HSV Adaptive) • وجوه وتفاعل" else seg.reasonAr,
+                        motionPeakMs = midMs,
+                        slowMoWorthy = clip.fps >= 50
+                    )
+                )
+            }
+        }
+
         for (i in stats.indices) {
             val f = stats[i]
             val delta = if (i > 0) signatureDiff(stats[i - 1].signature, f.signature) else 12f

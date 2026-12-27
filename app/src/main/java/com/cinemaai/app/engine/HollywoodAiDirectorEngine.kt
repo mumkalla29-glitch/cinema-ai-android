@@ -195,7 +195,9 @@ object HollywoodAiDirectorEngine {
             heroIds = heroIds,
             scriptMatches = scriptMatches,
             preserveChronology = preserveChronology,
-            smartHook = settings.smartHook || versionPreset.smartHook || settings.trailerDuration != TrailerDurationChoice.OFF
+            smartHook = settings.smartHook || versionPreset.smartHook || settings.trailerDuration != TrailerDurationChoice.OFF,
+            musicAnalysis = musicAnalysis,
+            effectiveAvgShotSec = effectiveAvgShotSec
         )
         val emotionalArc = buildEmotionalArc(
             shotCount = sequencedSubShots.size,
@@ -610,7 +612,9 @@ object HollywoodAiDirectorEngine {
         heroIds: Set<String>,
         scriptMatches: List<ScriptClauseMatch>,
         preserveChronology: Boolean,
-        smartHook: Boolean
+        smartHook: Boolean,
+        musicAnalysis: MusicAnalysis? = null,
+        effectiveAvgShotSec: Float = 3.7f
     ): List<SubShotItem> {
         if (subShots.size <= 2) return subShots
 
@@ -625,40 +629,43 @@ object HollywoodAiDirectorEngine {
             return interleaveSameSource(ordered)
         }
 
-        val iqMap = iqList.associateBy { it.clipId }
         if (preserveChronology && !smartHook) {
             return subShots.sortedWith(compareBy({ it.clip.userOrder }, { it.subShotIndex }))
         }
 
-        // Content-Driven Narrative Arc: Opener/Hook → Establishing → Build → Calm → Climax (Hero!) → Outro
-        val pool = subShots.toMutableList()
-        fun shotScore(s: SubShotItem, base: Int): Int = base + ((s.window?.score ?: 75) - 75)
-
-        val opener = if (smartHook) {
-            pool.maxByOrNull { shotScore(it, iqMap[it.clip.id]?.viewerHook ?: 70) }
-        } else {
-            pool.maxByOrNull { shotScore(it, iqMap[it.clip.id]?.introSuitability ?: 70) }
+        // v8.0 REAL Hybrid OSS Integration:
+        // 1) MusicIntelligenceEngine (MIT beat-synced-edit cumsum & section detection)
+        // 2) SceneFitScorer (strictly IMPORT-ORDER-INDEPENDENT energy-to-beat matching!)
+        val iqMap = iqList.associateBy { it.clipId }
+        val analysisMap = analyses.associateBy { it.clipId }
+        val beatSlots = MusicIntelligenceEngine.buildBeatSlots(
+            shotCount = subShots.size,
+            avgShotSec = effectiveAvgShotSec,
+            musicAnalysis = musicAnalysis
+        )
+        val candidates = subShots.map { sub ->
+            val a = analysisMap[sub.clip.id]
+            val iq = iqMap[sub.clip.id]
+            val baseQ = (sub.window?.score ?: iq?.weightedScore ?: 72) / 100f
+            SceneFitScorer.CandidateShot(
+                clip = sub.clip,
+                analysis = a,
+                subShotIndex = sub.subShotIndex,
+                window = sub.window,
+                intrinsicKey = SceneFitScorer.buildIntrinsicKey(sub.clip, sub.subShotIndex, sub.window?.startMs ?: 0L),
+                motionEnergy01 = ((a?.motionScore ?: 40) / 100f).coerceIn(0.05f, 1f),
+                quality01 = baseQ.coerceIn(0.1f, 1f),
+                emotion01 = ((iq?.emotionalValue ?: 55) / 100f).coerceIn(0.1f, 1f),
+                isWide = a?.shotTypeAr?.contains("واسعة") == true,
+                isWarm = (a?.warmBias ?: 0f) >= 10f,
+                isHero = sub.clip.id in heroIds && sub.subShotIndex == 1
+            )
         }
-        val outro = pool.filter { it !== opener && it.clip.id != opener?.clip?.id }
-            .maxByOrNull { shotScore(it, iqMap[it.clip.id]?.outroSuitability ?: 70) }
-            ?: pool.filter { it !== opener }.maxByOrNull { shotScore(it, iqMap[it.clip.id]?.outroSuitability ?: 70) }
-
-        val climaxHero = pool.filter { it !== opener && it !== outro && it.clip.id in heroIds }
-            .maxByOrNull { shotScore(it, iqMap[it.clip.id]?.climaxSuitability ?: 70) }
-            ?: pool.filter { it !== opener && it !== outro }.maxByOrNull { shotScore(it, iqMap[it.clip.id]?.climaxSuitability ?: 70) }
-
-        val middle = pool.filter { it !== opener && it !== outro && it !== climaxHero }
-            .sortedBy { s -> analyses.firstOrNull { a -> a.clipId == s.clip.id }?.motionScore ?: 40 }
-
-        val rawOrder = mutableListOf<SubShotItem>()
-        opener?.let { rawOrder.add(it) }
-        val firstHalf = middle.take((middle.size + 1) / 2)
-        val secondHalf = middle.drop(firstHalf.size)
-        rawOrder.addAll(firstHalf)
-        climaxHero?.let { rawOrder.add(it) }
-        rawOrder.addAll(secondHalf)
-        outro?.let { rawOrder.add(it) }
-        return interleaveSameSource(rawOrder)
+        val matched = SceneFitScorer.matchShotsToMusicalSlots(candidates, beatSlots, smartHook)
+        val result = matched.mapNotNull { m ->
+            subShots.firstOrNull { it.clip.id == m.candidate.clip.id && it.subShotIndex == m.candidate.subShotIndex }
+        }
+        return if (result.size == subShots.size) interleaveSameSource(result) else interleaveSameSource(subShots)
     }
 
     /**
