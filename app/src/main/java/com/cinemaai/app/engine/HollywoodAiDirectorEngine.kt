@@ -59,7 +59,7 @@ object HollywoodAiDirectorEngine {
         val targetSchoolId = when (settings.productionMode) {
             ProductionMode.WEDDING_EVENTS -> CinemaSchool.WEDDING.id
             ProductionMode.NATURE_TRAVEL -> CinemaSchool.NATURE.id
-            ProductionMode.YOUTH_ADVENTURE -> CinemaSchool.ADVENTURE.id
+            ProductionMode.ADVENTURE_YOUTH -> CinemaSchool.ADVENTURE.id
             ProductionMode.DOCUMENTARY -> CinemaSchool.DOCUMENTARY.id
             ProductionMode.LUXURY_CINEMA -> CinemaSchool.LUXURY.id
             else -> CinemaSchool.HOLLYWOOD.id
