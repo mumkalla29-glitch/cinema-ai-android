@@ -62,7 +62,7 @@ class AcademyStudyEngine(private val context: Context) {
 
             // Use LocalVideoAnalyzer on sampled window to reuse real face/sharpness/composition logic
             val dummyClip = ClipItem(
-                id = item.id, uriString = item.uriString, displayName = item.displayName,
+                id = item.id, uriString = item.uriString, displayName = item.fileName,
                 sizeBytes = item.sizeBytes, durationMs = durMs, width = item.width, height = item.height,
                 rotation = 0, fps = item.fps, hasAudio = true, mimeType = "video/mp4",
                 thumbnailPath = item.thumbnailPath, userOrder = 1
