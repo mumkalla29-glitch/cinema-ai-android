@@ -19,12 +19,37 @@ import kotlinx.coroutines.withContext
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repo = ProjectRepository(application)
+    private val academyRepo = com.cinemaai.app.data.AcademyLutRepository(application)
+    private val academyEngine = AcademyStudyEngine(application)
     private val inspector = LocalMediaInspector(application)
     private val localAnalyzer = LocalVideoAnalyzer()
     private val geminiClient = GeminiDirectorClient()
     private val musicAnalyzer = MusicBeatAnalyzer(application)
     private val musicClient = MusicLibraryClient()
     private val exporter = Media3ExportEngine(application)
+
+    private val _references = MutableStateFlow(academyRepo.loadReferences())
+    val references: StateFlow<List<ReferenceFilmItem>> = _references.asStateFlow()
+
+    private val _brainRules = MutableStateFlow(academyRepo.loadBrainRules())
+    val brainRules: StateFlow<List<ExtractedCinemaRule>> = _brainRules.asStateFlow()
+
+    private val _userLuts = MutableStateFlow(academyRepo.loadUserLuts())
+    val userLuts: StateFlow<List<LutLibraryItem>> = _userLuts.asStateFlow()
+
+    private val _favLutIds = MutableStateFlow(academyRepo.getFavoriteLutIds())
+    val favLutIds: StateFlow<Set<String>> = _favLutIds.asStateFlow()
+
+    private val _brainStats = MutableStateFlow(academyRepo.computeBrainStats(_references.value, _brainRules.value, _userLuts.value))
+    val brainStats: StateFlow<DirectorsBrainStats> = _brainStats.asStateFlow()
+
+    private val _styleMix = MutableStateFlow(StyleMixConfig())
+    val styleMix: StateFlow<StyleMixConfig> = _styleMix.asStateFlow()
+
+    private val _isStudyingQueue = MutableStateFlow(false)
+    val isStudyingQueue: StateFlow<Boolean> = _isStudyingQueue.asStateFlow()
+
+    private var studyJob: Job? = null
 
     private val _activeTab = MutableStateFlow(StudioTab.PROJECT)
     val activeTab: StateFlow<StudioTab> = _activeTab.asStateFlow()
@@ -1000,6 +1025,318 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _clips.value = reindexed
         repo.saveClips(reindexed)
         _projects.value = repo.listProjects()
+    }
+
+    // =========================================================================
+    // AI FILM ACADEMY + MY DIRECTOR'S BRAIN + GLOBAL CINEMATIC LUT LIBRARY
+    // =========================================================================
+    fun addReferenceFilm(uri: Uri, school: CinemaSchool, title: String, description: String, notes: String) {
+        if (_references.value.size >= 60) {
+            _toastMessage.value = "الحد الأقصى للمكتبة حاليًا 60 فيلمًا مرجعيًا."
+            return
+        }
+        viewModelScope.launch {
+            val uriStr = uri.toString()
+            if (_references.value.any { it.uriString == uriStr }) {
+                _toastMessage.value = "هذا الفيديو المرجعي مضاف مسبقًا."
+                return@launch
+            }
+            try {
+                val info = withContext(Dispatchers.IO) {
+                    inspector.inspectVideo(uri, 1, existingId = "ref_${System.currentTimeMillis().toString().takeLast(6)}")
+                }
+                val item = ReferenceFilmItem(
+                    id = info.id,
+                    uriString = uriStr,
+                    isExternalLink = false,
+                    fileName = info.displayName,
+                    displayTitle = title.ifBlank { info.displayName },
+                    description = description.trim(),
+                    userLikedNotes = notes.trim(),
+                    school = school,
+                    durationMs = info.durationMs,
+                    sizeBytes = info.sizeBytes,
+                    width = info.width,
+                    height = info.height,
+                    fps = info.fps,
+                    thumbnailPath = info.thumbnailPath,
+                    status = StudyStatus.QUEUED
+                )
+                val next = listOf(item) + _references.value
+                commitReferences(next)
+                _toastMessage.value = "أُضيف المرجع «${item.displayTitle}» إلى قائمة الدراسة."
+                startStudyQueue()
+            } catch (e: Exception) {
+                _toastMessage.value = e.message ?: "تعذّرت إضافة الفيديو المرجعي."
+            }
+        }
+    }
+
+    fun startStudyQueue() {
+        if (_isStudyingQueue.value) return
+        val pending = _references.value.filter { it.status == StudyStatus.QUEUED || it.status == StudyStatus.PAUSED }
+        if (pending.isEmpty()) {
+            _toastMessage.value = "لا توجد مراجع منتظرة في قائمة الدراسة."
+            return
+        }
+        studyJob = viewModelScope.launch {
+            _isStudyingQueue.value = true
+            try {
+                for (target in pending) {
+                    updateRef(target.id) { it.copy(status = StudyStatus.STUDYING, progressPct = 10, errorMsg = null) }
+                    try {
+                        val (profile, rules) = withContext(Dispatchers.IO) {
+                            academyEngine.studyReferenceFilm(target) { pct ->
+                                updateRef(target.id) { it.copy(progressPct = pct) }
+                            }
+                        }
+                        val similar = academyEngine.findSimilarReferenceTitle(profile, _references.value)
+                        updateRef(target.id) {
+                            it.copy(
+                                status = StudyStatus.COMPLETED,
+                                progressPct = 100,
+                                profile = profile,
+                                similarToRefTitle = similar
+                            )
+                        }
+                        val mergedRules = _brainRules.value.filterNot { r -> r.id.startsWith("rule_${target.id}") } + rules
+                        _brainRules.value = mergedRules
+                        academyRepo.saveBrainRules(mergedRules)
+                        refreshBrainStats()
+                    } catch (e: Exception) {
+                        updateRef(target.id) { it.copy(status = StudyStatus.ERROR, errorMsg = e.message) }
+                    }
+                }
+                _toastMessage.value = "اكتملت دراسة المراجع وتحديث ذاكرة المخرج!"
+            } finally {
+                _isStudyingQueue.value = false
+            }
+        }
+    }
+
+    fun pauseStudyQueue() {
+        studyJob?.cancel()
+        studyJob = null
+        _isStudyingQueue.value = false
+        val updated = _references.value.map {
+            if (it.status == StudyStatus.STUDYING) it.copy(status = StudyStatus.PAUSED) else it
+        }
+        commitReferences(updated)
+        _toastMessage.value = "تم إيقاف الدراسة مؤقتًا — يمكنك الاستكمال بأي وقت."
+    }
+
+    fun reanalyzeReference(refId: String) {
+        updateRef(refId) { it.copy(status = StudyStatus.QUEUED, progressPct = 0, errorMsg = null) }
+        startStudyQueue()
+    }
+
+    fun toggleFavoriteReference(refId: String) {
+        updateRef(refId) { it.copy(isFavorite = !it.isFavorite) }
+    }
+
+    fun deleteReference(refId: String) {
+        val target = _references.value.firstOrNull { it.id == refId } ?: return
+        viewModelScope.launch(Dispatchers.IO) { inspector.cleanupThumbnail(target.thumbnailPath) }
+        commitReferences(_references.value.filterNot { it.id == refId })
+        val nextRules = _brainRules.value.filterNot { it.id.startsWith("rule_$refId") }
+        _brainRules.value = nextRules
+        academyRepo.saveBrainRules(nextRules)
+        refreshBrainStats()
+        _toastMessage.value = "تم حذف المرجع وقواعده بالكامل."
+    }
+
+    fun applyReferenceStyleToProject(ref: ReferenceFilmItem) {
+        val p = ref.profile ?: run {
+            _toastMessage.value = "انتظر اكتمال دراسة هذا المرجع أولًا."
+            return
+        }
+        val pacing = EditPacing.entries.firstOrNull { it.id == p.pacingId } ?: EditPacing.BALANCED
+        val style = CinematicStyle.fromId(p.recommendedStyleId)
+        val ti = when {
+            p.transitionDensity <= 0.15f -> TransitionIntensity.LIGHT
+            p.transitionDensity <= 0.35f -> TransitionIntensity.MEDIUM
+            else -> TransitionIntensity.STRONG
+        }
+        updateSettings(
+            _settings.value.copy(
+                enableHollywoodEngine = true,
+                style = style,
+                pacing = pacing,
+                transitionIntensity = ti,
+                zoomIntensity = p.zoomTendency.coerceIn(0f, 0.85f),
+                smartHook = p.hookStrength >= 82
+            )
+        )
+        rebuildPlanIfAnalyzed()
+        _toastMessage.value = "تم استدعاء بصمة «${ref.displayTitle}» وتطبيقها على المشروع!"
+    }
+
+    fun applyAcademySchoolBest(school: CinemaSchool) {
+        val matches = _references.value.filter { it.school == school && it.profile != null }
+        if (matches.isEmpty()) {
+            _toastMessage.value = "لا توجد مراجع مدروسة بعد في ${school.labelAr}."
+            return
+        }
+        val best = matches.maxByOrNull { it.profile?.hookStrength ?: 0 } ?: matches.first()
+        applyReferenceStyleToProject(best)
+    }
+
+    fun updateStyleMix(config: StyleMixConfig) {
+        _styleMix.value = config
+    }
+
+    fun applyMixedStyles() {
+        val next = academyEngine.applyStyleMixToSettings(_settings.value, _styleMix.value, _references.value)
+        updateSettings(next)
+        rebuildPlanIfAnalyzed()
+        _toastMessage.value = "تم دمج الأساليب المختارة وتطبيقها على المخرج الذكي!"
+    }
+
+    // ---- GLOBAL CINEMATIC LUT LIBRARY ----
+    fun importGlobalLutFile(
+        uri: Uri,
+        category: LutCategory,
+        sourceName: String,
+        licenseType: String,
+        commercialAllowed: Boolean
+    ) {
+        viewModelScope.launch {
+            try {
+                inspector.tryPersistReadPermission(uri)
+                val (copiedFile, title) = withContext(Dispatchers.IO) {
+                    LutLibraryEngine.validateAndCopyLutUri(getApplication(), uri, academyRepo.lutsDir)
+                }
+                val fmt = if (copiedFile.extension.equals("3dl", true)) LutFormat.THREEDL else LutFormat.CUBE
+                val item = LutLibraryItem(
+                    id = "ulut_${System.currentTimeMillis().toString().takeLast(6)}",
+                    name = title,
+                    category = category,
+                    format = fmt,
+                    descriptionAr = "فلتر ${fmt.ext.uppercase()} مستورد ومتحقق منه محليًا",
+                    previewColors = listOf(0xFF1E293B, 0xFFE8A838, 0xFF7C4DFF),
+                    mappedStyleId = CinematicStyle.CUSTOM_LUT.id,
+                    localFilePath = copiedFile.absolutePath,
+                    isImportedByUser = true,
+                    license = LutLicenseInfo(
+                        sourceName = sourceName.ifBlank { "مستورد بواسطة المستخدم" },
+                        sourceUrl = "",
+                        author = "حسب المصدر",
+                        licenseType = licenseType.ifBlank { "حسب رخصة الملف" },
+                        commercialAllowed = commercialAllowed,
+                        redistributionAllowed = false,
+                        priceLabel = "مستورد محليًا",
+                        importedAtMs = System.currentTimeMillis()
+                    )
+                )
+                val next = listOf(item) + _userLuts.value
+                _userLuts.value = next
+                academyRepo.saveUserLuts(next)
+                refreshBrainStats()
+                _toastMessage.value = "تم استيراد الفلتر «$title» (${fmt.ext.uppercase()})!"
+            } catch (e: Exception) {
+                _toastMessage.value = e.message ?: "تعذّر استيراد ملف LUT."
+            }
+        }
+    }
+
+    fun applyLibraryLut(item: LutLibraryItem) {
+        if (!item.localFilePath.isNullOrBlank()) {
+            updateSettings(
+                _settings.value.copy(
+                    style = CinematicStyle.CUSTOM_LUT,
+                    customLutUriString = "file://${item.localFilePath}",
+                    customLutName = item.name,
+                    enableColorGrading = true
+                )
+            )
+        } else {
+            updateSettings(
+                _settings.value.copy(
+                    style = CinematicStyle.fromId(item.mappedStyleId),
+                    customLutUriString = null,
+                    customLutName = item.name,
+                    enableColorGrading = true
+                )
+            )
+        }
+        rebuildPlanIfAnalyzed()
+        _toastMessage.value = "تم تطبيق الفلتر «${item.name}»!"
+    }
+
+    fun generateAndSaveCustomLut(name: String, promptAr: String, category: LutCategory = LutCategory.CUSTOM) {
+        if (promptAr.isBlank() && name.isBlank()) {
+            _toastMessage.value = "اكتب اسم الفلتر أو وصفه بالعربية أولًا."
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val spec = LutLibraryEngine.specFromArabicPrompt(name.ifBlank { "My Custom LUT" }, promptAr)
+                val fileName = "custom_${System.currentTimeMillis().toString().takeLast(6)}.cube"
+                val outFile = java.io.File(academyRepo.lutsDir, fileName)
+                withContext(Dispatchers.IO) {
+                    LutLibraryEngine.exportCustomCubeLutFile(spec, outFile)
+                }
+                val item = LutLibraryItem(
+                    id = "clut_${System.currentTimeMillis().toString().takeLast(6)}",
+                    name = spec.name,
+                    category = category,
+                    format = LutFormat.CUBE,
+                    descriptionAr = "مولَّد من وصفك: ${promptAr.take(60)}",
+                    previewColors = listOf(0xFF2B211A, 0xFFB8783A, 0xFFF2CFA0),
+                    mappedStyleId = CinematicStyle.CUSTOM_LUT.id,
+                    localFilePath = outFile.absolutePath,
+                    isImportedByUser = true,
+                    isGeneratedCustom = true,
+                    license = LutLicenseInfo(
+                        sourceName = "CINEMA AI Custom Generator",
+                        sourceUrl = "",
+                        author = "المستخدم",
+                        licenseType = "ملكية خاصة للمستخدم (ملف .cube قياسي)",
+                        commercialAllowed = true,
+                        redistributionAllowed = true,
+                        priceLabel = "مولَّد محليًا مجانًا",
+                        importedAtMs = System.currentTimeMillis()
+                    )
+                )
+                val next = listOf(item) + _userLuts.value
+                _userLuts.value = next
+                academyRepo.saveUserLuts(next)
+                refreshBrainStats()
+                applyLibraryLut(item)
+                _toastMessage.value = "تم توليد وحفظ ملف «${spec.name}.cube» (17³) وتطبيقه!"
+            } catch (e: Exception) {
+                _toastMessage.value = e.message ?: "تعذّر توليد ملف LUT."
+            }
+        }
+    }
+
+    fun deleteUserLut(lutId: String) {
+        val target = _userLuts.value.firstOrNull { it.id == lutId } ?: return
+        academyRepo.deleteUserLutFile(target.localFilePath)
+        val next = _userLuts.value.filterNot { it.id == lutId }
+        _userLuts.value = next
+        academyRepo.saveUserLuts(next)
+        refreshBrainStats()
+        _toastMessage.value = "تم حذف الفلتر وملفه نهائيًا."
+    }
+
+    fun toggleFavoriteLut(lutId: String) {
+        _favLutIds.value = academyRepo.toggleFavoriteLut(lutId)
+    }
+
+    private fun updateRef(refId: String, updater: (ReferenceFilmItem) -> ReferenceFilmItem) {
+        val next = _references.value.map { if (it.id == refId) updater(it) else it }
+        commitReferences(next)
+    }
+
+    private fun commitReferences(list: List<ReferenceFilmItem>) {
+        _references.value = list
+        academyRepo.saveReferences(list)
+        refreshBrainStats()
+    }
+
+    private fun refreshBrainStats() {
+        _brainStats.value = academyRepo.computeBrainStats(_references.value, _brainRules.value, _userLuts.value)
     }
 
     companion object {

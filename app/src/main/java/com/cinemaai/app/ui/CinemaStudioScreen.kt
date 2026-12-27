@@ -44,6 +44,12 @@ fun CinemaStudioScreen(vm: MainViewModel) {
     val favorites by vm.favorites.collectAsState()
     val userStyle by vm.userStyleProfile.collectAsState()
     val dnaProfiles by vm.dnaProfiles.collectAsState()
+    val references by vm.references.collectAsState()
+    val brainStats by vm.brainStats.collectAsState()
+    val styleMix by vm.styleMix.collectAsState()
+    val isStudyingQueue by vm.isStudyingQueue.collectAsState()
+    val userLuts by vm.userLuts.collectAsState()
+    val favLutIds by vm.favLutIds.collectAsState()
     val hasGeminiKey by vm.hasSavedGeminiKey.collectAsState()
     val hasJamendoKey by vm.hasJamendoKey.collectAsState()
     val hasFreesoundKey by vm.hasFreesoundKey.collectAsState()
@@ -145,7 +151,6 @@ fun CinemaStudioScreen(vm: MainViewModel) {
         },
         bottomBar = {
             Column(modifier = Modifier.background(Color(0xF00C0F14))) {
-                // Primary full-width launch button on Project & Director tabs for one-tap production
                 if ((activeTab == StudioTab.PROJECT || activeTab == StudioTab.DIRECTOR || activeTab == StudioTab.HOLLYWOOD) && clips.isNotEmpty() && pipelineState !is PipelineState.Running) {
                     Button(
                         onClick = { vm.createVideo(false) },
@@ -161,32 +166,38 @@ fun CinemaStudioScreen(vm: MainViewModel) {
                         Text("ابدأ الإنتاج بالذكاء الاصطناعي (${clips.size} مقاطع)", fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
                     }
                 }
-                NavigationBar(
-                    containerColor = Color(0xF00C0F14),
-                    tonalElevation = 0.dp
+                androidx.compose.foundation.lazy.LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xF00C0F14))
+                        .padding(horizontal = 8.dp, vertical = 8.dp)
+                        .navigationBarsPadding(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    StudioTab.entries.forEach { tab ->
+                    items(StudioTab.entries.size) { i ->
+                        val tab = StudioTab.entries[i]
+                        val selected = activeTab == tab
                         val icon = when (tab) {
                             StudioTab.PROJECT -> Icons.Rounded.VideoLibrary
                             StudioTab.DIRECTOR -> Icons.Rounded.AutoAwesome
                             StudioTab.HOLLYWOOD -> Icons.Rounded.Stars
+                            StudioTab.ACADEMY -> Icons.Rounded.School
                             StudioTab.COLOR_AUDIO -> Icons.Rounded.Palette
                             StudioTab.TIMELINE -> Icons.Rounded.ViewTimeline
                             StudioTab.EXPORT -> Icons.Rounded.DownloadDone
                         }
-                        NavigationBarItem(
-                            selected = activeTab == tab,
-                            onClick = { vm.selectTab(tab) },
-                            icon = { Icon(icon, contentDescription = tab.labelAr, modifier = Modifier.size(20.dp)) },
-                            label = { Text(tab.labelAr, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = CinemaAccentBright,
-                                selectedTextColor = CinemaAccentBright,
-                                indicatorColor = CinemaAccentDim,
-                                unselectedIconColor = CinemaMuted,
-                                unselectedTextColor = CinemaMuted
-                            )
-                        )
+                        Column(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (selected) CinemaAccentDim else Color.Transparent)
+                                .clickable { vm.selectTab(tab) }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Icon(icon, contentDescription = tab.labelAr, tint = if (selected) CinemaAccentBright else CinemaMuted, modifier = Modifier.size(20.dp))
+                            Text(tab.labelAr, fontSize = 10.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal, color = if (selected) CinemaAccentBright else CinemaMuted, maxLines = 1)
+                        }
                     }
                 }
             }
@@ -222,6 +233,17 @@ fun CinemaStudioScreen(vm: MainViewModel) {
                     settings = settings,
                     plan = currentPlan,
                     dnaProfiles = dnaProfiles
+                )
+                StudioTab.ACADEMY -> AcademyAndLutTab(
+                    vm = vm,
+                    settings = settings,
+                    clips = clips,
+                    references = references,
+                    brainStats = brainStats,
+                    styleMix = styleMix,
+                    isStudyingQueue = isStudyingQueue,
+                    userLuts = userLuts,
+                    favLutIds = favLutIds
                 )
                 StudioTab.COLOR_AUDIO -> ColorAndAudioStudioTab(
                     vm = vm,

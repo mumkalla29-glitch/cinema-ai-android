@@ -718,7 +718,7 @@ object HollywoodAiDirectorEngine {
                 fadeOutMs = if (isLast) minOf(900L, effDurMs / 3) else if (transKind == TransitionKind.CROSS_DISSOLVE) 160L else 0L,
                 flashInMs = if (transKind == TransitionKind.FLASH) transDur else 0L,
                 transitionKind = transKind,
-                styleId = activeStyleId,
+                styleId = if (settings.style == CinematicStyle.AUTO && settings.enableColorGrading && a != null) LutLibraryEngine.pickSmartStyleForScene(a) else activeStyleId,
                 exposureOffset = expOffset,
                 sceneTypeAr = a?.sceneTypeAr ?: "مشهد سينمائي",
                 shotTypeAr = a?.shotTypeAr ?: "متوسطة",

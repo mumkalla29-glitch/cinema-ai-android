@@ -63,10 +63,16 @@ class Media3ExportEngine(private val context: Context) {
         val outW = if (proxyMode) ((plan.targetWidth * 480) / maxOf(plan.targetWidth, plan.targetHeight)).coerceAtLeast(320).let { (it / 2) * 2 } else plan.targetWidth
         val outH = if (proxyMode) ((plan.targetHeight * 480) / maxOf(plan.targetWidth, plan.targetHeight)).coerceAtLeast(320).let { (it / 2) * 2 } else plan.targetHeight
 
-        // Optional custom .cube 3D LUT atlas
+        // Optional custom .cube / .3dl 3D LUT atlas
         val lutBitmap: Bitmap? = if (!plan.lutPath.isNullOrBlank()) {
             try {
-                CubeLutParser.parseCubeFromUri(context, Uri.parse(plan.lutPath)).atlasBitmap
+                val p = plan.lutPath
+                if (p.startsWith("/") || p.startsWith("file://")) {
+                    val f = if (p.startsWith("file://")) File(Uri.parse(p).path ?: "") else File(p)
+                    if (f.exists()) LutLibraryEngine.parseAnyLutFromFile(f).atlasBitmap else null
+                } else {
+                    CubeLutParser.parseCubeFromUri(context, Uri.parse(p)).atlasBitmap
+                }
             } catch (_: Exception) {
                 null
             }
@@ -193,9 +199,12 @@ class Media3ExportEngine(private val context: Context) {
 
         val sequences = mutableListOf(EditedMediaItemSequence(videoItems))
 
-        // Independent Music Track (properly trimmed/looped with Emotional Arc swell envelope & soft limiter)
+        // Independent Music Track (properly trimmed/looped with Emotional Arc + Suspense Silence Dip!)
+        val sfxTempFile = File(tempOutDir, "sfx_mix_$stamp.wav")
         if (hasMusic && musicUri != null) {
-            val musicEnvelope = plan.clips.map { it.musicSegmentGain }.ifEmpty { listOf(1f, 1f) }
+            val baseEnv = plan.clips.map { it.musicSegmentGain }.ifEmpty { listOf(1f, 1f) }
+            val silenceAtMs = plan.hollywoodReport?.suspenseSilenceAtMs
+            val globalEnv = buildGlobalMusicEnvelope(baseEnv, totalMs, silenceAtMs)
             val musicGain = if (plan.keepOriginalAudio && plan.enableAudioDucking) {
                 plan.musicVolume.coerceIn(0.05f, 1f) * 0.85f
             } else {
@@ -218,7 +227,7 @@ class Media3ExportEngine(private val context: Context) {
                     fadeInMs = 550L,
                     fadeOutMs = 1400L,
                     enableSoftLimiter = true,
-                    gainEnvelopePoints = musicEnvelope
+                    gainEnvelopePoints = globalEnv
                 )
                 sequences.add(
                     EditedMediaItemSequence(
@@ -233,7 +242,11 @@ class Media3ExportEngine(private val context: Context) {
             } else {
                 val loopCount = ((totalMs / chunkMs) + 1).toInt()
                 val list = (0 until loopCount).mapIndexed { i, _ ->
-                    val segMs = if (i == loopCount - 1) (totalMs - i * chunkMs).coerceAtLeast(1000L) else chunkMs
+                    val segStartMs = i * chunkMs
+                    val segMs = if (i == loopCount - 1) (totalMs - segStartMs).coerceAtLeast(1000L) else chunkMs
+                    val r0 = (segStartMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+                    val r1 = ((segStartMs + segMs).toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+                    val segEnv = sliceEnvelope(globalEnv, r0, r1)
                     val segItem = MediaItem.Builder()
                         .setUri(musicUri)
                         .setClippingConfiguration(
@@ -249,7 +262,7 @@ class Media3ExportEngine(private val context: Context) {
                         fadeInMs = if (i == 0) 550L else 60L,
                         fadeOutMs = if (i == loopCount - 1) 1400L else 60L,
                         enableSoftLimiter = true,
-                        gainEnvelopePoints = musicEnvelope
+                        gainEnvelopePoints = segEnv
                     )
                     EditedMediaItem.Builder(segItem)
                         .setRemoveVideo(true)
@@ -260,19 +273,14 @@ class Media3ExportEngine(private val context: Context) {
             }
         }
 
-        // Independent SFX Track (subtle opening impact or transition whoosh when enabled!)
+        // Independent Sample-Accurate SFX Track (ALL whoosh/riser/impact cues at exact ms!)
         if (!proxyMode && plan.sfxVolume >= 0.08f && plan.sfxCues.isNotEmpty()) {
-            val firstCue = plan.sfxCues.first()
-            val sfxResName = when (firstCue.sfxType) {
-                "whoosh" -> "sfx_whoosh"
-                "riser" -> "sfx_riser"
-                else -> "sfx_impact"
-            }
-            val sfxResId = context.resources.getIdentifier(sfxResName, "raw", context.packageName)
-            if (sfxResId != 0) {
-                val sfxUri = Uri.parse("android.resource://${context.packageName}/$sfxResId")
-                val sfxItem = MediaItem.Builder().setUri(sfxUri).build()
-                val sfxProc = AudioEnhancerProcessor(baseGain = plan.sfxVolume.coerceIn(0.05f, 0.7f), enableSoftLimiter = true)
+            val mixedWav = runCatching {
+                SfxTrackMixer(context).buildMixedSfxWav(totalMs, plan.sfxCues, sfxTempFile)
+            }.getOrNull()
+            if (mixedWav != null && mixedWav.exists() && mixedWav.length() > 100L) {
+                val sfxItem = MediaItem.Builder().setUri(Uri.fromFile(mixedWav)).build()
+                val sfxProc = AudioEnhancerProcessor(baseGain = 1.0f, enableSoftLimiter = true)
                 sequences.add(
                     EditedMediaItemSequence(
                         listOf(
@@ -354,7 +362,7 @@ class Media3ExportEngine(private val context: Context) {
                 }
             }
         } finally {
-            // Do not recycle bitmaps while Transformer may still be releasing GL textures
+            try { if (sfxTempFile.exists()) sfxTempFile.delete() } catch (_: Exception) { }
         }
 
         val resultUriString: String
@@ -379,6 +387,38 @@ class Media3ExportEngine(private val context: Context) {
             isProxy = proxyMode,
             plan = plan
         )
+    }
+
+    private fun buildGlobalMusicEnvelope(baseEnv: List<Float>, totalMs: Long, silenceAtMs: Long?): List<Float> {
+        val bins = 24
+        val dur = totalMs.coerceAtLeast(1000L).toFloat()
+        return List(bins) { idx ->
+            val r = idx.toFloat() / (bins - 1).toFloat()
+            val pos = r * (baseEnv.size - 1).coerceAtLeast(1)
+            val i0 = pos.toInt().coerceIn(0, baseEnv.lastIndex)
+            val i1 = (i0 + 1).coerceAtMost(baseEnv.lastIndex)
+            val frac = pos - i0
+            var g = baseEnv[i0] + (baseEnv[i1] - baseEnv[i0]) * frac
+            // Carve real brief dramatic silence breath right before climax/trailer drop!
+            if (silenceAtMs != null && silenceAtMs > 2000L) {
+                val tMs = r * dur
+                val diff = silenceAtMs - tMs
+                if (diff in 50f..650f) g = 0.08f
+            }
+            g.coerceIn(0.05f, 1.20f)
+        }
+    }
+
+    private fun sliceEnvelope(globalEnv: List<Float>, r0: Float, r1: Float): List<Float> {
+        if (globalEnv.size < 2) return globalEnv
+        val samples = 12
+        return List(samples) { i ->
+            val r = (r0 + (r1 - r0) * (i.toFloat() / (samples - 1).toFloat())).coerceIn(0f, 1f)
+            val pos = r * (globalEnv.size - 1)
+            val i0 = pos.toInt().coerceIn(0, globalEnv.lastIndex)
+            val i1 = (i0 + 1).coerceAtMost(globalEnv.lastIndex)
+            globalEnv[i0] + (globalEnv[i1] - globalEnv[i0]) * (pos - i0)
+        }
     }
 
     fun resolveMusicUri(plan: EditPlan): Uri? {

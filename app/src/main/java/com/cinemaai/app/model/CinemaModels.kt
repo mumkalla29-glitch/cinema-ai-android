@@ -7,8 +7,9 @@ enum class StudioTab(val id: String, val labelAr: String) {
     PROJECT("project", "المشروع"),
     DIRECTOR("director", "المخرج"),
     HOLLYWOOD("hollywood", "هوليوود"),
-    COLOR_AUDIO("color_audio", "الألوان والصوت"),
-    TIMELINE("timeline", "التايم لاين"),
+    ACADEMY("academy", "المدرسة"),
+    COLOR_AUDIO("color_audio", "الألوان"),
+    TIMELINE("timeline", "تايم لاين"),
     EXPORT("export", "التصدير")
 }
 
