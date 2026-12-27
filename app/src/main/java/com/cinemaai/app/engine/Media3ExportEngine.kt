@@ -161,7 +161,7 @@ class Media3ExportEngine(private val context: Context) {
                     bloomAmount = if (plan.enableFilmLook) plan.shaderFx.bloomAmount else 0f,
                     lensFlareAmount = if (plan.enableFilmLook && decision.isHeroShot) plan.shaderFx.lensFlareAmount else 0f,
                     dofSoftness = if (plan.enableFilmLook) plan.shaderFx.dofSoftness else 0f,
-                    selectiveColorBoost = if (plan.enableColorGrading) plan.shaderFx.selectiveColorBoost else 0f
+                    selectiveColorBoost = if (decision.styleId != CinematicStyle.CLEAN_NATURAL.id) plan.shaderFx.selectiveColorBoost else 0f
                 )
             )
 

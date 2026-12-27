@@ -62,6 +62,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _userStyleProfile = MutableStateFlow(repo.loadUserStyleProfile())
     val userStyleProfile: StateFlow<UserEditingStyleProfile> = _userStyleProfile.asStateFlow()
 
+    private val _dnaProfiles = MutableStateFlow(repo.loadAllDnaProfiles())
+    val dnaProfiles: StateFlow<List<CinematicDnaProfile>> = _dnaProfiles.asStateFlow()
+
     private val _hasSavedGeminiKey = MutableStateFlow(repo.getGeminiApiKey().isNotBlank())
     val hasSavedGeminiKey: StateFlow<Boolean> = _hasSavedGeminiKey.asStateFlow()
 
