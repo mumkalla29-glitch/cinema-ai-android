@@ -390,7 +390,7 @@ class Media3ExportEngine(private val context: Context) {
     }
 
     private fun buildGlobalMusicEnvelope(baseEnv: List<Float>, totalMs: Long, silenceAtMs: Long?): List<Float> {
-        val bins = 24
+        val bins = (totalMs / 400L).toInt().coerceIn(32, 96)
         val dur = totalMs.coerceAtLeast(1000L).toFloat()
         return List(bins) { idx ->
             val r = idx.toFloat() / (bins - 1).toFloat()
@@ -403,7 +403,7 @@ class Media3ExportEngine(private val context: Context) {
             if (silenceAtMs != null && silenceAtMs > 2000L) {
                 val tMs = r * dur
                 val diff = silenceAtMs - tMs
-                if (diff in 50f..650f) g = 0.08f
+                if (diff in 0f..750f) g = 0.08f
             }
             g.coerceIn(0.05f, 1.20f)
         }
