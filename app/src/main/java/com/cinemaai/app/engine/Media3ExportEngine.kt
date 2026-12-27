@@ -2,6 +2,7 @@ package com.cinemaai.app.engine
 
 import android.content.ContentValues
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -35,11 +36,12 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /**
- * CINEMA AI v2.0 Hardware-Accelerated Media3 Transformer Export Engine.
- * - Real custom OpenGL ES 2.0 cinematic shader (split-tone grade, zoom, vignette, grain, dip/flash, 2.35:1 bars)
- * - Real video + pitch-preserved audio speed changes (SpeedChangeEffect + SonicAudioProcessor)
- * - Real studio audio mixing (FadeAndGainAudioProcessor ducking clip audio under embedded/custom soundtrack + fade-in/out)
- * - Saves final H.264/AAC MP4 directly to Movies/CinemaAI on the phone Gallery
+ * CINEMA AI v3.0 Hardware-Accelerated Media3 Transformer Studio Export Engine.
+ * - Independent audio tracks: Original (with Wind HPF + Speech Clarity + Soft Limiter) + Music (with Ducking) + SFX
+ * - Custom GPU OpenGL shader with 15 film looks, optional .cube 3D LUT atlas, real transitions, face-safe motion
+ * - Real Arabic RTL intro/outro titles and photographer watermark burned onto exported video
+ * - Fast Proxy Preview export mode (480p) so user can inspect the full edited cut rapidly!
+ * - Saves final H.264/AAC MP4 directly into Movies/CinemaAI on the phone Gallery
  */
 @OptIn(UnstableApi::class)
 class Media3ExportEngine(private val context: Context) {
@@ -47,17 +49,43 @@ class Media3ExportEngine(private val context: Context) {
     suspend fun exportVideo(
         clips: List<ClipItem>,
         plan: EditPlan,
+        proxyMode: Boolean = false,
         onProgress: (percent: Int, messageAr: String) -> Unit
     ): ExportResult {
         val tempOutDir = File(context.cacheDir, "exports").apply { mkdirs() }
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val fileName = "CINEMA_AI_$stamp.mp4"
+        val prefix = if (proxyMode) "CINEMA_AI_PREVIEW_" else "CINEMA_AI_${plan.versionPreset.id.uppercase()}_"
+        val fileName = "$prefix$stamp.mp4"
         val tempOutFile = File(tempOutDir, fileName)
         if (tempOutFile.exists()) tempOutFile.delete()
 
+        // Scale down dimensions for blazing-fast Proxy Preview
+        val outW = if (proxyMode) ((plan.targetWidth * 480) / maxOf(plan.targetWidth, plan.targetHeight)).coerceAtLeast(320).let { (it / 2) * 2 } else plan.targetWidth
+        val outH = if (proxyMode) ((plan.targetHeight * 480) / maxOf(plan.targetWidth, plan.targetHeight)).coerceAtLeast(320).let { (it / 2) * 2 } else plan.targetHeight
+
+        // Optional custom .cube 3D LUT atlas
+        val lutBitmap: Bitmap? = if (!plan.lutPath.isNullOrBlank()) {
+            try {
+                CubeLutParser.parseCubeFromUri(context, Uri.parse(plan.lutPath)).atlasBitmap
+            } catch (_: Exception) {
+                null
+            }
+        } else null
+
         val musicUri = resolveMusicUri(plan)
-        val hasMusic = musicUri != null
+        val hasMusic = musicUri != null && plan.musicVolume > 0.02f
         val totalMs = plan.totalDurationMs.coerceAtLeast(1000L)
+
+        // Pre-render RTL Arabic intro/outro/watermark overlays
+        val introOverlayBmp = if (plan.titleOverlay.enabled) {
+            TitleBitmapRenderer.buildForPreview(plan.titleOverlay, outW, outH, isOutro = false)
+        } else null
+        val outroOverlayBmp = if (plan.titleOverlay.enabled && plan.titleOverlay.outroText.isNotBlank()) {
+            TitleBitmapRenderer.buildForPreview(plan.titleOverlay, outW, outH, isOutro = true)
+        } else null
+        val watermarkOnlyBmp = if (plan.titleOverlay.enabled && plan.titleOverlay.watermarkText.isNotBlank()) {
+            TitleBitmapRenderer.renderOverlayBitmap(outW, outH, "", "", plan.titleOverlay.watermarkText, showCenteredCard = false)
+        } else null
 
         val videoItems = plan.clips.mapIndexed { idx, decision ->
             val clip = clips.firstOrNull { it.id == decision.clipId } ?: clips.first()
@@ -76,15 +104,14 @@ class Media3ExportEngine(private val context: Context) {
                 .build()
 
             val videoEffects = mutableListOf<Effect>()
-            // 1) Hardware aspect-ratio framing
             videoEffects.add(
                 Presentation.createForWidthAndHeight(
-                    plan.targetWidth,
-                    plan.targetHeight,
+                    outW,
+                    outH,
                     Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
                 )
             )
-            // 2) Real speed change (slow-mo / fast-mo)
+
             val audioProcessors = mutableListOf<AudioProcessor>()
             val speed = decision.speed.coerceIn(0.5f, 2.0f)
             if (kotlin.math.abs(speed - 1.0f) >= 0.04f) {
@@ -93,30 +120,60 @@ class Media3ExportEngine(private val context: Context) {
                     audioProcessors.add(SonicAudioProcessor().apply { setSpeed(speed) })
                 }
             }
-            // 3) Custom GPU cinematic shader (split-tone grade, zoom, vignette, grain, transitions, 2.35:1 bars)
+
+            val shotOverlay = when {
+                isFirst && introOverlayBmp != null -> introOverlayBmp
+                isLast && outroOverlayBmp != null -> outroOverlayBmp
+                watermarkOnlyBmp != null -> watermarkOnlyBmp
+                else -> null
+            }
+            val isWmOnly = shotOverlay === watermarkOnlyBmp && shotOverlay != null
+
             videoEffects.add(
                 CinematicShaderEffect(
                     style = CinematicStyle.fromId(decision.styleId),
                     durationUs = decision.effectiveDurationMs * 1000L,
                     exposureOffset = decision.exposureOffset,
+                    whiteBalanceTemp = decision.whiteBalanceTemp,
                     zoomStart = decision.zoomStart,
                     zoomEnd = decision.zoomEnd,
+                    focusX = decision.focusX,
+                    focusY = decision.focusY,
+                    panX = decision.panX,
+                    panY = decision.panY,
                     fadeInUs = decision.fadeInMs * 1000L,
                     fadeOutUs = decision.fadeOutMs * 1000L,
                     flashInUs = decision.flashInMs * 1000L,
+                    transitionKind = decision.transitionKind,
+                    transitionDurationUs = decision.transitionDurationMs * 1000L,
+                    lutStrength = decision.lutStrength,
+                    protectSkinTones = decision.protectSkinTones,
+                    sharpenStrength = decision.sharpenStrength,
                     enableFilmLook = plan.enableFilmLook,
-                    enableCinemaBars = plan.enableCinemaBars
+                    enableCinemaBars = plan.enableCinemaBars,
+                    customLutAtlas = lutBitmap,
+                    overlayBitmap = shotOverlay,
+                    overlayDurationUs = (plan.titleOverlay.introDurationSec * 1_000_000L).toLong().coerceAtLeast(1_500_000L),
+                    overlayPersistentWatermark = isWmOnly
                 )
             )
 
-            // 4) Balanced original audio (ducked under music with smooth fades)
+            // Studio original audio enhancement (wind reduction, speech clarity, ducking, soft limiter)
             if (plan.keepOriginalAudio && clip.hasAudio) {
+                val origGain = if (hasMusic && plan.enableAudioDucking) {
+                    plan.originalVolume.coerceIn(0f, 1f) * 0.78f
+                } else {
+                    plan.originalVolume.coerceIn(0f, 1f)
+                }
                 audioProcessors.add(
-                    FadeAndGainAudioProcessor(
-                        baseGain = if (hasMusic) 0.35f else 0.95f,
+                    AudioEnhancerProcessor(
+                        baseGain = origGain,
                         totalDurationMs = decision.effectiveDurationMs,
-                        fadeInMs = if (isFirst) 450L else 120L,
-                        fadeOutMs = if (isLast) 800L else 120L
+                        fadeInMs = if (isFirst) 450L else 110L,
+                        fadeOutMs = if (isLast) 800L else 110L,
+                        enableWindHighPass = plan.enableWindReduction,
+                        enableSpeechEnhance = plan.enableAudioEnhance,
+                        enableSoftLimiter = true
                     )
                 )
             }
@@ -129,126 +186,192 @@ class Media3ExportEngine(private val context: Context) {
 
         val sequences = mutableListOf(EditedMediaItemSequence(videoItems))
 
-        // Add looping embedded or custom soundtrack clipped accurately to final duration
-        if (musicUri != null) {
-            val musicItem = MediaItem.Builder()
-                .setUri(musicUri)
-                .setClippingConfiguration(
-                    MediaItem.ClippingConfiguration.Builder()
-                        .setStartPositionMs(0L)
-                        .setEndPositionMs(totalMs.coerceAtMost(31_500L))
-                        .build()
-                )
-                .build()
-            val musicProcessor = FadeAndGainAudioProcessor(
-                baseGain = if (plan.keepOriginalAudio) 0.72f else 0.92f,
-                totalDurationMs = totalMs,
-                fadeInMs = 550L,
-                fadeOutMs = 1400L
-            )
-            val editedMusic = EditedMediaItem.Builder(musicItem)
-                .setRemoveVideo(true)
-                .setEffects(Effects(listOf(musicProcessor), emptyList()))
-                .build()
-
-            // For videos longer than the 32s loop, repeat safely to cover full duration
-            if (totalMs <= 31_500L) {
-                sequences.add(EditedMediaItemSequence(listOf(editedMusic)))
+        // Independent Music Track (properly trimmed/looped with fade-in/out & soft limiter)
+        if (hasMusic && musicUri != null) {
+            val musicGain = if (plan.keepOriginalAudio && plan.enableAudioDucking) {
+                plan.musicVolume.coerceIn(0.05f, 1f) * 0.85f
             } else {
-                val loopCount = ((totalMs / 31_000L) + 1).toInt()
-                val rawLoopItem = MediaItem.Builder().setUri(musicUri).build()
-                val musicList = (0 until loopCount).map {
-                    EditedMediaItem.Builder(rawLoopItem)
+                plan.musicVolume.coerceIn(0.05f, 1f)
+            }
+            val chunkMs = 23_500L
+            if (totalMs <= chunkMs) {
+                val mItem = MediaItem.Builder()
+                    .setUri(musicUri)
+                    .setClippingConfiguration(
+                        MediaItem.ClippingConfiguration.Builder()
+                            .setStartPositionMs(0L)
+                            .setEndPositionMs(totalMs)
+                            .build()
+                    )
+                    .build()
+                val mProc = AudioEnhancerProcessor(
+                    baseGain = musicGain,
+                    totalDurationMs = totalMs,
+                    fadeInMs = 550L,
+                    fadeOutMs = 1400L,
+                    enableSoftLimiter = true
+                )
+                sequences.add(
+                    EditedMediaItemSequence(
+                        listOf(
+                            EditedMediaItem.Builder(mItem)
+                                .setRemoveVideo(true)
+                                .setEffects(Effects(listOf(mProc), emptyList()))
+                                .build()
+                        )
+                    )
+                )
+            } else {
+                val loopCount = ((totalMs / chunkMs) + 1).toInt()
+                val list = (0 until loopCount).mapIndexed { i, _ ->
+                    val segMs = if (i == loopCount - 1) (totalMs - i * chunkMs).coerceAtLeast(1000L) else chunkMs
+                    val segItem = MediaItem.Builder()
+                        .setUri(musicUri)
+                        .setClippingConfiguration(
+                            MediaItem.ClippingConfiguration.Builder()
+                                .setStartPositionMs(0L)
+                                .setEndPositionMs(segMs)
+                                .build()
+                        )
+                        .build()
+                    val segProc = AudioEnhancerProcessor(
+                        baseGain = musicGain,
+                        totalDurationMs = segMs,
+                        fadeInMs = if (i == 0) 550L else 60L,
+                        fadeOutMs = if (i == loopCount - 1) 1400L else 60L,
+                        enableSoftLimiter = true
+                    )
+                    EditedMediaItem.Builder(segItem)
                         .setRemoveVideo(true)
-                        .setEffects(Effects(listOf(FadeAndGainAudioProcessor(baseGain = if (plan.keepOriginalAudio) 0.72f else 0.92f)), emptyList()))
+                        .setEffects(Effects(listOf(segProc), emptyList()))
                         .build()
                 }
-                sequences.add(EditedMediaItemSequence(musicList))
+                sequences.add(EditedMediaItemSequence(list))
+            }
+        }
+
+        // Independent SFX Track (subtle opening impact or transition whoosh when enabled!)
+        if (!proxyMode && plan.sfxVolume >= 0.08f && plan.sfxCues.isNotEmpty()) {
+            val firstCue = plan.sfxCues.first()
+            val sfxResName = when (firstCue.sfxType) {
+                "whoosh" -> "sfx_whoosh"
+                "riser" -> "sfx_riser"
+                else -> "sfx_impact"
+            }
+            val sfxResId = context.resources.getIdentifier(sfxResName, "raw", context.packageName)
+            if (sfxResId != 0) {
+                val sfxUri = Uri.parse("android.resource://${context.packageName}/$sfxResId")
+                val sfxItem = MediaItem.Builder().setUri(sfxUri).build()
+                val sfxProc = AudioEnhancerProcessor(baseGain = plan.sfxVolume.coerceIn(0.05f, 0.7f), enableSoftLimiter = true)
+                sequences.add(
+                    EditedMediaItemSequence(
+                        listOf(
+                            EditedMediaItem.Builder(sfxItem)
+                                .setRemoveVideo(true)
+                                .setEffects(Effects(listOf(sfxProc), emptyList()))
+                                .build()
+                        )
+                    )
+                )
             }
         }
 
         val composition = Composition.Builder(sequences).build()
         val mainHandler = Handler(Looper.getMainLooper())
 
-        suspendCancellableCoroutine<Unit> { cont ->
-            mainHandler.post {
-                val progressHolder = ProgressHolder()
-                lateinit var transformer: Transformer
-                var stopped = false
+        try {
+            suspendCancellableCoroutine<Unit> { cont ->
+                mainHandler.post {
+                    val progressHolder = ProgressHolder()
+                    lateinit var transformer: Transformer
+                    var stopped = false
 
-                val pollRunnable = object : Runnable {
-                    override fun run() {
-                        if (stopped) return
-                        val st = transformer.getProgress(progressHolder)
-                        if (st == Transformer.PROGRESS_STATE_AVAILABLE) {
-                            val pct = progressHolder.progress.coerceIn(0, 99)
-                            onProgress(pct, "جاري الإخراج والتلوين على معالج الهاتف... $pct%")
-                        }
-                        mainHandler.postDelayed(this, 250L)
-                    }
-                }
-
-                transformer = Transformer.Builder(context)
-                    .setVideoMimeType(MimeTypes.VIDEO_H264)
-                    .setAudioMimeType(MimeTypes.AUDIO_AAC)
-                    .addListener(object : Transformer.Listener {
-                        override fun onCompleted(composition: Composition, exportResult: M3ExportResult) {
-                            stopped = true
-                            mainHandler.removeCallbacks(pollRunnable)
-                            onProgress(98, "جاري حفظ الفيلم النهائي في معرض الهاتف...")
-                            if (cont.isActive) cont.resume(Unit)
-                        }
-
-                        override fun onError(
-                            composition: Composition,
-                            exportResult: M3ExportResult,
-                            exportException: ExportException
-                        ) {
-                            stopped = true
-                            mainHandler.removeCallbacks(pollRunnable)
-                            if (cont.isActive) {
-                                cont.resumeWithException(
-                                    IllegalStateException(
-                                        "تعذّر التصدير (${exportException.errorCodeName}): ${exportException.message ?: "تحقق من صيغة الفيديو ومساحة الهاتف"}"
-                                    )
+                    val pollRunnable = object : Runnable {
+                        override fun run() {
+                            if (stopped) return
+                            val st = transformer.getProgress(progressHolder)
+                            if (st == Transformer.PROGRESS_STATE_AVAILABLE) {
+                                val pct = progressHolder.progress.coerceIn(0, 99)
+                                onProgress(
+                                    pct,
+                                    if (proxyMode) "جاري إنشاء معاينة سريعة Proxy... $pct%" else "جاري الإخراج السينمائي والتلوين GPU... $pct%"
                                 )
                             }
+                            mainHandler.postDelayed(this, 240L)
                         }
-                    })
-                    .build()
-
-                cont.invokeOnCancellation {
-                    stopped = true
-                    mainHandler.removeCallbacks(pollRunnable)
-                    mainHandler.post {
-                        try { transformer.cancel() } catch (_: Exception) { }
                     }
-                }
 
-                onProgress(2, "تطبيق التلوين السينمائي وحركة الكاميرا والانتقالات...")
-                transformer.start(composition, tempOutFile.absolutePath)
-                mainHandler.postDelayed(pollRunnable, 250L)
+                    transformer = Transformer.Builder(context)
+                        .setVideoMimeType(MimeTypes.VIDEO_H264)
+                        .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                        .addListener(object : Transformer.Listener {
+                            override fun onCompleted(composition: Composition, exportResult: M3ExportResult) {
+                                stopped = true
+                                mainHandler.removeCallbacks(pollRunnable)
+                                onProgress(98, if (proxyMode) "تجهيز المعاينة..." else "جاري حفظ الفيلم النهائي في معرض الهاتف...")
+                                if (cont.isActive) cont.resume(Unit)
+                            }
+
+                            override fun onError(
+                                composition: Composition,
+                                exportResult: M3ExportResult,
+                                exportException: ExportException
+                            ) {
+                                stopped = true
+                                mainHandler.removeCallbacks(pollRunnable)
+                                if (cont.isActive) {
+                                    cont.resumeWithException(
+                                        IllegalStateException(
+                                            "تعذّر التصدير (${exportException.errorCodeName}): ${exportException.message ?: "تحقق من صيغة الفيديو ومساحة الهاتف"}"
+                                        )
+                                    )
+                                }
+                            }
+                        })
+                        .build()
+
+                    cont.invokeOnCancellation {
+                        stopped = true
+                        mainHandler.removeCallbacks(pollRunnable)
+                        mainHandler.post {
+                            try { transformer.cancel() } catch (_: Exception) { }
+                        }
+                    }
+
+                    onProgress(2, if (proxyMode) "تجهيز معاينة منخفضة الدقة..." else "بدء التلوين والانتقالات والمكساج الصوتي...")
+                    transformer.start(composition, tempOutFile.absolutePath)
+                    mainHandler.postDelayed(pollRunnable, 240L)
+                }
             }
+        } finally {
+            // Do not recycle bitmaps while Transformer may still be releasing GL textures
         }
 
-        val savedUri = saveToGallery(tempOutFile, fileName)
+        val resultUriString: String
         val finalSize = tempOutFile.length()
-        try { tempOutFile.delete() } catch (_: Exception) { }
+        if (proxyMode) {
+            resultUriString = Uri.fromFile(tempOutFile).toString()
+        } else {
+            val savedUri = saveToGallery(tempOutFile, fileName)
+            resultUriString = savedUri.toString()
+            try { tempOutFile.delete() } catch (_: Exception) { }
+        }
 
-        onProgress(100, "اكتمل الإخراج السينمائي وحُفظ في المعرض!")
+        onProgress(100, if (proxyMode) "المعاينة جاهزة!" else "اكتمل الإخراج السينمائي وحُفظ في المعرض!")
 
         return ExportResult(
-            galleryUriString = savedUri.toString(),
+            galleryUriString = resultUriString,
             fileName = fileName,
             sizeBytes = finalSize,
             durationMs = totalMs,
-            width = plan.targetWidth,
-            height = plan.targetHeight,
+            width = outW,
+            height = outH,
+            isProxy = proxyMode,
             plan = plan
         )
     }
 
-    private fun resolveMusicUri(plan: EditPlan): Uri? {
+    fun resolveMusicUri(plan: EditPlan): Uri? {
         return when (plan.musicTrack) {
             BuiltinMusicTrack.NONE -> null
             BuiltinMusicTrack.CUSTOM -> plan.musicUriString?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }

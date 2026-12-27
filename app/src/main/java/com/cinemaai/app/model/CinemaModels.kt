@@ -1,80 +1,334 @@
 package com.cinemaai.app.model
 
+/**
+ * Top-level navigation hubs inside CINEMA AI Studio v3.0
+ */
+enum class StudioTab(val id: String, val labelAr: String) {
+    PROJECT("project", "المشروع"),
+    DIRECTOR("director", "المخرج"),
+    COLOR_AUDIO("color_audio", "الألوان والصوت"),
+    TIMELINE("timeline", "التايم لاين"),
+    EXPORT("export", "التصدير")
+}
+
+/**
+ * Section 4: 10 real AI Production Modes tailored to photographer workflows
+ */
+enum class ProductionMode(
+    val id: String,
+    val labelAr: String,
+    val descAr: String,
+    val defaultStyleId: String,
+    val defaultPacingId: String,
+    val defaultMusicId: String,
+    val defaultMusicVol: Float,
+    val defaultOriginalVol: Float,
+    val defaultSfxVol: Float,
+    val preserveChronology: Boolean,
+    val smartHookDefault: Boolean,
+    val transitionDensity: Float, // 0..1 restraint factor (lower = more hard cuts!)
+    val zoomIntensity: Float,
+    val slowMoBias: Float,
+    val enableCinemaBars: Boolean
+) {
+    AUTO_DIRECTOR(
+        id = "auto_director",
+        labelAr = "تلقائي AI Director",
+        descAr = "يحلل اللقطات ويختار بنفسه الأسلوب والألوان والموسيقى والإيقاع",
+        defaultStyleId = "auto",
+        defaultPacingId = "balanced",
+        defaultMusicId = "epic_horizon",
+        defaultMusicVol = 0.72f,
+        defaultOriginalVol = 0.38f,
+        defaultSfxVol = 0.45f,
+        preserveChronology = true,
+        smartHookDefault = false,
+        transitionDensity = 0.35f,
+        zoomIntensity = 0.55f,
+        slowMoBias = 0.55f,
+        enableCinemaBars = false
+    ),
+    NATURE_TRAVEL(
+        id = "nature_travel",
+        labelAr = "الطبيعة والسياحة",
+        descAr = "ألوان غنية للسماء والبحر والجبال، لقطات واسعة وحركة بطيئة ملهمة",
+        defaultStyleId = "tropical_nature",
+        defaultPacingId = "calm",
+        defaultMusicId = "nature_serene",
+        defaultMusicVol = 0.78f,
+        defaultOriginalVol = 0.30f,
+        defaultSfxVol = 0.35f,
+        preserveChronology = false,
+        smartHookDefault = true,
+        transitionDensity = 0.32f,
+        zoomIntensity = 0.65f,
+        slowMoBias = 0.75f,
+        enableCinemaBars = true
+    ),
+    WEDDING_EVENTS(
+        id = "wedding_events",
+        labelAr = "الأعراس والمناسبات",
+        descAr = "ألوان دافئة تحمي البشرة، إبراز الابتسامات والمشاعر وتسلسل زمني راقٍ",
+        defaultStyleId = "wedding_luxury",
+        defaultPacingId = "calm",
+        defaultMusicId = "wedding_romance",
+        defaultMusicVol = 0.68f,
+        defaultOriginalVol = 0.52f,
+        defaultSfxVol = 0.20f,
+        preserveChronology = true,
+        smartHookDefault = false,
+        transitionDensity = 0.28f,
+        zoomIntensity = 0.40f,
+        slowMoBias = 0.85f,
+        enableCinemaBars = false
+    ),
+    ADVENTURE_YOUTH(
+        id = "adventure_youth",
+        labelAr = "الخرجات والمغامرات",
+        descAr = "مونتاج سريع وحماسي، مزامنة مع الإيقاع، زوم ديناميكي وانتقالات حركية",
+        defaultStyleId = "teal_orange",
+        defaultPacingId = "dynamic",
+        defaultMusicId = "adventure_drive",
+        defaultMusicVol = 0.80f,
+        defaultOriginalVol = 0.45f,
+        defaultSfxVol = 0.65f,
+        preserveChronology = false,
+        smartHookDefault = true,
+        transitionDensity = 0.58f,
+        zoomIntensity = 0.85f,
+        slowMoBias = 0.45f,
+        enableCinemaBars = false
+    ),
+    INDOOR(
+        id = "indoor",
+        labelAr = "التصوير الداخلي",
+        descAr = "تصحيح الإضاءة وتوازن الأبيض، تقليل الضوضاء وتحسين الظلال بهدوء",
+        defaultStyleId = "indoor_soft_light",
+        defaultPacingId = "balanced",
+        defaultMusicId = "golden_drama",
+        defaultMusicVol = 0.60f,
+        defaultOriginalVol = 0.58f,
+        defaultSfxVol = 0.22f,
+        preserveChronology = true,
+        smartHookDefault = false,
+        transitionDensity = 0.22f,
+        zoomIntensity = 0.35f,
+        slowMoBias = 0.35f,
+        enableCinemaBars = false
+    ),
+    DAILY_VLOG(
+        id = "daily_vlog",
+        labelAr = "الفلوقات اليومية",
+        descAr = "الحفاظ على الحوار والأصوات الطبيعية، حذف الفترات المملة وموسيقى خفيفة",
+        defaultStyleId = "clean_natural",
+        defaultPacingId = "balanced",
+        defaultMusicId = "nature_serene",
+        defaultMusicVol = 0.32f,
+        defaultOriginalVol = 0.92f,
+        defaultSfxVol = 0.25f,
+        preserveChronology = true,
+        smartHookDefault = true,
+        transitionDensity = 0.18f,
+        zoomIntensity = 0.35f,
+        slowMoBias = 0.20f,
+        enableCinemaBars = false
+    ),
+    LUXURY_CINEMA(
+        id = "luxury_cinema",
+        labelAr = "سينمائي فاخر",
+        descAr = "تلوين فيلمي عميق، بناء قصة متدرج، أشرطة سينمائية وحركة مدروسة",
+        defaultStyleId = "cinematic_warm",
+        defaultPacingId = "calm",
+        defaultMusicId = "epic_horizon",
+        defaultMusicVol = 0.76f,
+        defaultOriginalVol = 0.32f,
+        defaultSfxVol = 0.55f,
+        preserveChronology = false,
+        smartHookDefault = true,
+        transitionDensity = 0.30f,
+        zoomIntensity = 0.55f,
+        slowMoBias = 0.80f,
+        enableCinemaBars = true
+    ),
+    BEAT_SYNC(
+        id = "beat_sync",
+        labelAr = "الإنتاج الإيقاعي",
+        descAr = "ربط القص والزوم والانتقالات والسرعات بنبضات الموسيقى والذروة Drop",
+        defaultStyleId = "urban_night",
+        defaultPacingId = "dynamic",
+        defaultMusicId = "midnight_pulse",
+        defaultMusicVol = 0.88f,
+        defaultOriginalVol = 0.20f,
+        defaultSfxVol = 0.65f,
+        preserveChronology = false,
+        smartHookDefault = true,
+        transitionDensity = 0.52f,
+        zoomIntensity = 0.85f,
+        slowMoBias = 0.40f,
+        enableCinemaBars = false
+    ),
+    DOCUMENTARY(
+        id = "documentary",
+        labelAr = "النمط الوثائقي",
+        descAr = "التركيز على القصة والأصوات الحقيقية والقطع المباشر الاحترافي",
+        defaultStyleId = "documentary_look",
+        defaultPacingId = "calm",
+        defaultMusicId = "desert_oriental",
+        defaultMusicVol = 0.44f,
+        defaultOriginalVol = 0.86f,
+        defaultSfxVol = 0.25f,
+        preserveChronology = true,
+        smartHookDefault = false,
+        transitionDensity = 0.14f,
+        zoomIntensity = 0.30f,
+        slowMoBias = 0.30f,
+        enableCinemaBars = false
+    ),
+    CUSTOM(
+        id = "custom",
+        labelAr = "نمط مخصص",
+        descAr = "تحكم كامل بجميع العناصر أو وجّه المونتاج بأوامر عربية مباشرة",
+        defaultStyleId = "cinematic_warm",
+        defaultPacingId = "balanced",
+        defaultMusicId = "epic_horizon",
+        defaultMusicVol = 0.72f,
+        defaultOriginalVol = 0.42f,
+        defaultSfxVol = 0.45f,
+        preserveChronology = true,
+        smartHookDefault = false,
+        transitionDensity = 0.35f,
+        zoomIntensity = 0.55f,
+        slowMoBias = 0.55f,
+        enableCinemaBars = false
+    );
+
+    companion object {
+        fun fromId(id: String?): ProductionMode = entries.firstOrNull { it.id == id } ?: AUTO_DIRECTOR
+    }
+}
+
+/**
+ * Section 13: 3 Control Levels
+ */
+enum class ControlLevel(val id: String, val labelAr: String, val descAr: String) {
+    FULL_AUTO("full_auto", "تلقائي بالكامل", "المخرج الذكي يتخذ جميع القرارات عنك"),
+    SMART_ASSIST("smart_assist", "ذكي مع تحكم جزئي", "قرارات ذكية مع تعديل النمط والموسيقى والألوان"),
+    PRO_MANUAL("pro_manual", "احترافي يدوي", "تحكم كامل في كل إعداد ومسار ولقطة")
+}
+
+/**
+ * Section 8: 14 Cinematic Color Looks + Auto + Custom .cube LUT + Classic B&W
+ */
 enum class CinematicStyle(
     val id: String,
     val labelAr: String,
     val descAr: String,
     val gradientColors: List<Long>
 ) {
-    AUTO(
-        id = "auto",
-        labelAr = "تلقائي ذكي",
-        descAr = "يختار التلوين الأنسب لكل مشروع",
-        gradientColors = listOf(0xFF0D3B46, 0xFFE8A838, 0xFF3B2416)
-    ),
-    TEAL_ORANGE(
-        id = "teal_orange",
-        labelAr = "تيل وأورانج",
-        descAr = "طابع أفلام هوليوود (ظلال زرقاء/هايلايت دافئ)",
-        gradientColors = listOf(0xFF0B3D4A, 0xFF1E7B78, 0xFFEC7C2E)
-    ),
-    WARM_FILM(
-        id = "warm_film",
-        labelAr = "كوداك دافئ",
-        descAr = "دفء فيلمي كلاسيكي وظلال مرفوعة",
-        gradientColors = listOf(0xFF3B2416, 0xFFB86F34, 0xFFF2BE72)
-    ),
-    MOODY_NOIR(
-        id = "moody_noir",
-        labelAr = "دراما داكنة",
-        descAr = "ظلال عميقة وتباين سينمائي جريء",
-        gradientColors = listOf(0xFF0D111A, 0xFF263348, 0xFF60748E)
-    ),
-    GOLDEN_HOUR(
-        id = "golden_hour",
-        labelAr = "ذهبي غروبي",
-        descAr = "توهج ذهبي للسفر واللقطات الخارجية",
-        gradientColors = listOf(0xFF5A2A12, 0xFFD97706, 0xFFFDE08D)
-    ),
-    BW_CLASSIC(
-        id = "bw_classic",
-        labelAr = "أبيض وأسود",
-        descAr = "سينما كلاسيكية عالية التباين",
-        gradientColors = listOf(0xFF070709, 0xFF52525B, 0xFFE4E4E7)
-    ),
-    NATURAL(
-        id = "natural",
-        labelAr = "طبيعي احترافي",
-        descAr = "تباين نقي وألوان متوازنة",
-        gradientColors = listOf(0xFF34495E, 0xFF6B8E78, 0xFFD8D5C5)
-    );
+    AUTO("auto", "تلقائي ذكي", "يختار الهوية اللونية الأنسب للمشاهد", listOf(0xFF0D3B46, 0xFFE8A838, 0xFF3B2416)),
+    CINEMATIC_WARM("cinematic_warm", "سينمائي دافئ", "تباين فيلمي غني وظلال دافئة أنيقة", listOf(0xFF2B1C14, 0xFF9C6032, 0xFFF4C989)),
+    TEAL_ORANGE("teal_orange", "تيل وأورانج", "طابع أفلام هوليوود الشهير", listOf(0xFF0B3D4A, 0xFF1E7B78, 0xFFEC7C2E)),
+    WEDDING_LUXURY("wedding_luxury", "فخامة الأعراس", "بشرة ناعمة، إضاءة عاجية دافئة وراقية", listOf(0xFF4A3B32, 0xFFBFA084, 0xFFF8EDE3)),
+    GOLDEN_HOUR("golden_hour", "الساعة الذهبية", "توهج شمس الغروب للرحلات والذكريات", listOf(0xFF5A2A12, 0xFFD97706, 0xFFFDE08D)),
+    TROPICAL_NATURE("tropical_nature", "طبيعة استوائية", "خضرة نضرة وسماء مشرقة متوازنة", listOf(0xFF0E3D2E, 0xFF1D8A6B, 0xFF8CD9B7)),
+    OCEAN_BLUE("ocean_blue", "أزرق المحيط", "إبراز البحر والسماء بعمق سينمائي", listOf(0xFF0A243F, 0xFF1A659E, 0xFF7FD1EC)),
+    DESERT_CINEMA("desert_cinema", "سينما الصحراء", "درجات رملية وبرونزية مهيبة للجبال والوديان", listOf(0xFF422917, 0xFFA66F3A, 0xFFEED1A4)),
+    MOODY_CINEMATIC("moody_cinematic", "دراما داكنة", "ظلال عميقة وأجواء مشحونة بالغموض", listOf(0xFF0D111A, 0xFF263348, 0xFF60748E)),
+    FILM_LOOK("film_look", "مظهر فيلم 35mm", "حبيبات ناعمة وتدرج ألوان كلاسيكي", listOf(0xFF23221F, 0xFF7C6B57, 0xFFDCD3C2)),
+    VINTAGE_FILM("vintage_film", "فيلم عتيق", "ذكريات دافئة بلمسة باهتة أنيقة", listOf(0xFF3E3125, 0xFF9F8467, 0xFFE5D2B5)),
+    URBAN_NIGHT("urban_night", "ليل المدينة", "نيون بارد وتباين حاد للقطات المسائية", listOf(0xFF0A0F24, 0xFF2D4696, 0xFFCE5A8E)),
+    CLEAN_NATURAL("clean_natural", "طبيعي نقي", "وضوح متوازن للفلوقات والحوارات", listOf(0xFF34495E, 0xFF6B8E78, 0xFFD8D5C5)),
+    INDOOR_SOFT_LIGHT("indoor_soft_light", "إضاءة داخلية ناعمة", "تصحيح اصفرار القاعات وإبراز الظلال", listOf(0xFF2D2B2F, 0xFF8C8278, 0xFFEFECE6)),
+    DOCUMENTARY_LOOK("documentary_look", "طابع وثائقي", "ألوان واقعية عميقة عالية المصداقية", listOf(0xFF1F262A, 0xFF56656E, 0xFFBAC4C8)),
+    BW_CLASSIC("bw_classic", "أبيض وأسود", "سينما كلاسيكية عالية التباين", listOf(0xFF070709, 0xFF52525B, 0xFFE4E4E7)),
+    CUSTOM_LUT("custom_lut", "ملف LUT (.cube)", "استخدم ملف التلوين الخاص بك", listOf(0xFF1B1933, 0xFF7C4DFF, 0xFFE8A838));
 
     companion object {
-        fun fromId(id: String?): CinematicStyle = entries.firstOrNull { it.id == id } ?: TEAL_ORANGE
+        fun fromId(id: String?): CinematicStyle = when (id) {
+            "warm_film" -> CINEMATIC_WARM
+            "moody_noir" -> MOODY_CINEMATIC
+            "natural" -> CLEAN_NATURAL
+            else -> entries.firstOrNull { it.id == id } ?: CINEMATIC_WARM
+        }
     }
 }
 
+/**
+ * Section 9: Rich Built-in Offline Library + Online Licensed API Support
+ */
 enum class BuiltinMusicTrack(
     val id: String,
     val labelAr: String,
     val moodAr: String,
-    val rawResName: String
+    val bpmHint: Int,
+    val rawResName: String,
+    val licenseInfoAr: String
 ) {
-    EPIC_HORIZON("epic_horizon", "أفق ملحمي", "ملهم وواسع", "track_epic_horizon"),
-    GOLDEN_DRAMA("golden_drama", "دراما ذهبية", "دافئ وعاطفي", "track_golden_drama"),
-    MIDNIGHT_PULSE("midnight_pulse", "نبض سريع", "حماسي للحركة", "track_midnight_pulse"),
-    CUSTOM("custom", "من جهازي", "موسيقى مخصصة", ""),
-    NONE("none", "بدون موسيقى", "صوت أصلي فقط", "");
+    EPIC_HORIZON("epic_horizon", "أفق ملحمي", "سينمائي ملهم", 96, "track_epic_horizon", "مدمج مرخّص للاستخدام التجاري"),
+    GOLDEN_DRAMA("golden_drama", "دراما ذهبية", "عاطفي دافئ", 78, "track_golden_drama", "مدمج مرخّص للاستخدام التجاري"),
+    WEDDING_ROMANCE("wedding_romance", "رومانسية الأعراس", "رومانسي هادئ", 72, "track_wedding_romance", "مدمج مرخّص للاستخدام التجاري"),
+    NATURE_SERENE("nature_serene", "سكينة الطبيعة", "هادئ للطبيعة والسياحة", 68, "track_nature_serene", "مدمج مرخّص للاستخدام التجاري"),
+    DESERT_ORIENTAL("desert_oriental", "شرقي وصحراوي", "شرقي وتراثي ملهم", 84, "track_desert_oriental", "مدمج مرخّص للاستخدام التجاري"),
+    ADVENTURE_DRIVE("adventure_drive", "انطلاقة مغامرة", "حماسي شبابي", 122, "track_adventure_drive", "مدمج مرخّص للاستخدام التجاري"),
+    MIDNIGHT_PULSE("midnight_pulse", "نبض ليلي", "إلكتروني وإيقاعي", 128, "track_midnight_pulse", "مدمج مرخّص للاستخدام التجاري"),
+    RHYTHM_ONLY("rhythm_only", "إيقاع بدون آلات", "دقات وإيقاع فقط", 100, "track_rhythm_only", "مدمج بدون آلات لحنية"),
+    CUSTOM("custom", "من جهازي / أونلاين", "ملف مخصص أو مرخص", 0, "", "المصدر حسب اختيار المستخدم"),
+    NONE("none", "بدون موسيقى", "صوت أصلي فقط", 0, "", "لا توجد موسيقى");
 
     companion object {
         fun fromId(id: String?): BuiltinMusicTrack = entries.firstOrNull { it.id == id } ?: EPIC_HORIZON
     }
 }
 
+data class OnlineMusicItem(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val source: String, // "Jamendo" | "Pixabay" | "Freesound"
+    val mood: String,
+    val durationSec: Int,
+    val streamUrl: String,
+    val licenseLabel: String,
+    val commercialAllowed: Boolean
+)
+
+/**
+ * Section 5: Transition Intensity + Full Smart Transition Library
+ */
+enum class TransitionIntensity(val id: String, val labelAr: String, val factor: Float) {
+    AUTO("auto", "تلقائية", -1f),
+    NONE("none", "بدون", 0f),
+    LIGHT("light", "خفيفة", 0.20f),
+    MEDIUM("medium", "متوسطة", 0.45f),
+    STRONG("strong", "قوية", 0.80f);
+
+    companion object {
+        fun fromId(id: String?): TransitionIntensity = entries.firstOrNull { it.id == id } ?: AUTO
+    }
+}
+
 enum class TransitionKind(val id: String, val labelAr: String) {
-    DIP_BLACK("dip_black", "تلاشي عبر الأسود"),
-    FLASH("flash", "وميض سينمائي"),
-    NONE("none", "قطع مباشر")
+    HARD_CUT("hard_cut", "قطع مباشر ذكي"),
+    SMOOTH_ZOOM("smooth_zoom", "Smooth Zoom"),
+    ZOOM_IN("zoom_in", "Zoom In"),
+    ZOOM_OUT("zoom_out", "Zoom Out"),
+    WHIP_PAN("whip_pan", "Whip Pan"),
+    MOTION_BLUR("motion_blur", "Motion Blur"),
+    MATCH_CUT("match_cut", "Match Cut"),
+    CROSS_DISSOLVE("cross_dissolve", "Cross Dissolve"),
+    FADE_BLACK("fade_black", "Fade In / Out"),
+    LIGHT_LEAK("light_leak", "Light Leak"),
+    FLASH("flash", "Flash Transition"),
+    MASK_WIPE("mask_wipe", "Mask Transition"),
+    SEAMLESS_PUSH("seamless_push", "Seamless Push");
+
+    companion object {
+        fun fromId(id: String?): TransitionKind = when (id) {
+            "none" -> HARD_CUT
+            "dip_black" -> FADE_BLACK
+            else -> entries.firstOrNull { it.id == id } ?: HARD_CUT
+        }
+    }
 }
 
 enum class ExportQuality(val id: String, val labelAr: String, val longEdge: Int) {
@@ -83,18 +337,78 @@ enum class ExportQuality(val id: String, val labelAr: String, val longEdge: Int)
     Q4K("4k", "4K (فائق الدقة)", 3840)
 }
 
+enum class ExportFpsChoice(val id: String, val labelAr: String, val fps: Int) {
+    AUTO("auto", "تلقائي", 30),
+    FPS_24("24", "24 fps سينمائي", 24),
+    FPS_30("30", "30 fps قياسي", 30),
+    FPS_60("60", "60 fps فائق السلاسة", 60)
+}
+
 enum class AspectChoice(val id: String, val labelAr: String) {
     AUTO("auto", "تلقائي"),
-    VERTICAL("9:16", "عمودي 9:16"),
-    HORIZONTAL("16:9", "أفقي 16:9"),
+    VERTICAL("9:16", "ريلز 9:16"),
+    HORIZONTAL("16:9", "يوتيوب 16:9"),
+    PORTRAIT_4_5("4:5", "إنستغرام 4:5"),
     SQUARE("1:1", "مربع 1:1")
 }
 
 enum class EditPacing(val id: String, val labelAr: String, val maxClipSec: Float, val minClipSec: Float) {
-    DYNAMIC("dynamic", "حماسي سريع", 4.2f, 1.8f),
-    BALANCED("balanced", "سينمائي متوازن", 6.2f, 2.5f),
-    CALM("calm", "هادئ وتأملي", 9.0f, 3.5f)
+    DYNAMIC("dynamic", "حماسي سريع", 3.6f, 1.4f),
+    BALANCED("balanced", "سينمائي متوازن", 5.8f, 2.2f),
+    CALM("calm", "هادئ وتأملي", 8.5f, 3.2f)
 }
+
+/**
+ * Section 14: Multi-Version Production Presets
+ */
+enum class ExportVersionPreset(
+    val id: String,
+    val labelAr: String,
+    val descAr: String,
+    val targetDurationSec: Int, // 0 = full natural length
+    val aspectOverride: AspectChoice?,
+    val pacingOverride: EditPacing?,
+    val musicOverride: BuiltinMusicTrack?,
+    val smartHook: Boolean,
+    val preserveChronology: Boolean
+) {
+    MAIN_DIRECTOR("main", "النسخة الرئيسية", "المونتاج الكامل حسب اختيارك", 0, null, null, null, false, true),
+    CALM_CINEMATIC("calm_cinema", "سينمائية هادئة", "إيقاع بطيء وألوان دافئة وحركة ناعمة", 0, null, EditPacing.CALM, BuiltinMusicTrack.NATURE_SERENE, false, true),
+    FAST_HYPE("fast_hype", "حماسية سريعة", "قص سريع متزامن مع النبضات وزوم ديناميكي", 45, AspectChoice.VERTICAL, EditPacing.DYNAMIC, BuiltinMusicTrack.ADVENTURE_DRIVE, true, false),
+    EMOTIONAL_CUT("emotional", "نسخة عاطفية", "تركيز على المشاعر والابتسامات والحركة البطيئة", 60, null, EditPacing.CALM, BuiltinMusicTrack.WEDDING_ROMANCE, false, true),
+    SHORT_REEL_30S("reel_30s", "ريلز 30 ثانية", "Smart Hook قوي وإيقاع خاطف للنشر", 30, AspectChoice.VERTICAL, EditPacing.DYNAMIC, BuiltinMusicTrack.MIDNIGHT_PULSE, true, false),
+    YOUTUBE_LONG("youtube", "يوتيوب 16:9", "بناء قصة كاملة بنسبة عريضة", 0, AspectChoice.HORIZONTAL, EditPacing.BALANCED, BuiltinMusicTrack.EPIC_HORIZON, false, true),
+    TEASER_15S("teaser_15s", "تشويقية 15ث", "أقوى اللقطات الذهبية فقط مع ذروة", 15, AspectChoice.VERTICAL, EditPacing.DYNAMIC, BuiltinMusicTrack.EPIC_HORIZON, true, false),
+    STORY_15S("story_15s", "ستوري 15ث", "بداية جذابة سريعة لستوري إنستغرام/واتساب", 15, AspectChoice.VERTICAL, EditPacing.DYNAMIC, BuiltinMusicTrack.ADVENTURE_DRIVE, true, false)
+}
+
+/**
+ * Section 2 & 3: Story roles & User keep/exclude pin states
+ */
+enum class StoryRole(val id: String, val labelAr: String) {
+    HOOK("hook", "افتتاحية خاطفة"),
+    ESTABLISHING("establishing", "تعريفية بالمكان"),
+    BUILD("build", "تصاعد الأحداث"),
+    CALM("calm", "لحظة هادئة/عاطفية"),
+    ENERGY("energy", "لحظة حماسية"),
+    CLIMAX("climax", "ذروة سينمائية"),
+    OUTRO("outro", "خاتمة مؤثرة")
+}
+
+enum class ClipKeepPriority(val id: String, val labelAr: String) {
+    AUTO("auto", "تلقائي"),
+    MUST_KEEP("must_keep", "مثبّت (لا يُحذف)"),
+    EXCLUDED("excluded", "مستبعد")
+}
+
+data class HighlightWindow(
+    val startMs: Long,
+    val endMs: Long,
+    val score: Int,
+    val reasonAr: String,
+    val motionPeakMs: Long,
+    val slowMoWorthy: Boolean
+)
 
 data class ClipItem(
     val id: String,
@@ -109,7 +423,8 @@ data class ClipItem(
     val hasAudio: Boolean,
     val mimeType: String,
     val thumbnailPath: String?,
-    val userOrder: Int
+    val userOrder: Int,
+    val keepPriority: ClipKeepPriority = ClipKeepPriority.AUTO
 ) {
     val orientationAr: String
         get() = when {
@@ -150,7 +465,49 @@ data class ClipAnalysis(
     val fastMoCandidate: Boolean,
     val recommendedStyleId: String,
     val directorNoteAr: String,
-    val analyzedBy: String
+    val analyzedBy: String,
+    // v3.0 AI Director enrichment
+    val scoreOutOf100: Int = 75,
+    val faceCount: Int = 0,
+    val faceCenterX: Float = 0.5f,
+    val faceCenterY: Float = 0.45f,
+    val compositionScore: Int = 70,
+    val stabilityScore: Int = 75,
+    val noiseScore: Int = 20,
+    val highlightClipPct: Int = 0,
+    val shadowCrushPct: Int = 0,
+    val skinToneRatio: Float = 0f,
+    val warmBias: Float = 0f,
+    val cameraMotionDir: String = "static", // static | pan_left | pan_right | tilt | push | handheld
+    val cameraMotionDirAr: String = "كاميرا ثابتة",
+    val emotionLabelAr: String = "متوازن",
+    val sceneTags: List<String> = emptyList(),
+    val storyRole: StoryRole = StoryRole.BUILD,
+    val selectionReasonAr: String = "لقطة متوازنة صالحة للمونتاج",
+    val isExcludedByAi: Boolean = false,
+    val highlightWindows: List<HighlightWindow> = emptyList(),
+    val inferredModeId: String = "auto_director",
+    val recommendedTransitionId: String = "hard_cut",
+    val whiteBalanceTemp: Float = 0f // -0.25..+0.25 correction
+)
+
+data class MusicAnalysis(
+    val uriKey: String,
+    val bpm: Int,
+    val durationMs: Long,
+    val beatTimestampsMs: List<Long>,
+    val downbeatTimestampsMs: List<Long>,
+    val dropTimestampMs: Long,
+    val quietSectionsMs: List<Pair<Long, Long>>,
+    val waveformPeaks: List<Float>, // normalized 0..1 bars for Timeline
+    val analyzedRealPcm: Boolean
+)
+
+data class SfxCue(
+    val timestampMs: Long,
+    val sfxType: String, // "whoosh" | "riser" | "impact"
+    val labelAr: String,
+    val volume: Float
 )
 
 data class ClipEditDecision(
@@ -178,11 +535,95 @@ data class ClipEditDecision(
     val sharpnessScore: Int,
     val analyzedBy: String,
     val directorNoteAr: String,
-    val issues: List<String> = emptyList()
+    val issues: List<String> = emptyList(),
+    // v3.0 real GPU & director fields
+    val scoreOutOf100: Int = 78,
+    val storyRole: StoryRole = StoryRole.BUILD,
+    val selectionReasonAr: String = "",
+    val focusX: Float = 0.5f,
+    val focusY: Float = 0.45f,
+    val panX: Float = 0f,
+    val panY: Float = 0f,
+    val whiteBalanceTemp: Float = 0f,
+    val denoiseStrength: Float = 0f,
+    val sharpenStrength: Float = 0.15f,
+    val protectSkinTones: Boolean = false,
+    val speedRampLabelAr: String = "سرعة ثابتة",
+    val transitionDurationMs: Long = 280L,
+    val beatSynced: Boolean = false,
+    val lutStrength: Float = 0.85f,
+    val thumbnailPath: String? = null,
+    val userLockedTrim: Boolean = false
 ) {
     val effectiveDurationMs: Long
-        get() = ((trimEndMs - trimStartMs) / speed.coerceAtLeast(0.5f)).toLong().coerceAtLeast(450L)
+        get() = ((trimEndMs - trimStartMs) / speed.coerceAtLeast(0.45f)).toLong().coerceAtLeast(450L)
 }
+
+/**
+ * Section 17: Arabic RTL Title & Watermark overlay settings
+ */
+data class TitleOverlayConfig(
+    val enabled: Boolean = false,
+    val introTitle: String = "",
+    val introSubtitle: String = "",
+    val outroText: String = "",
+    val watermarkText: String = "",
+    val introDurationSec: Float = 3.0f,
+    val showDateOrLocationBadge: Boolean = false
+)
+
+/**
+ * Section 18: Persistent "My Editing Style" profile
+ */
+data class UserEditingStyleProfile(
+    val learningEnabled: Boolean = true,
+    val sampleCount: Int = 0,
+    val preferredStyleId: String = "cinematic_warm",
+    val preferredModeId: String = "auto_director",
+    val preferredTransitionIntensity: String = "auto",
+    val preferredPacingId: String = "balanced",
+    val preferredZoomIntensity: Float = 0.55f,
+    val preferredCinemaBars: Boolean = false,
+    val preferredMusicId: String = "epic_horizon",
+    val avgShotLengthSec: Float = 3.8f,
+    val preferredLutStrength: Float = 0.85f
+)
+
+/**
+ * Section 19: Analyzed Reference Video Style (no content or copyrighted audio copied)
+ */
+data class ReferenceVideoProfile(
+    val fileName: String,
+    val avgShotDurationSec: Float,
+    val pacingId: String,
+    val warmthBias: Float,
+    val brightness: Int,
+    val saturation: Int,
+    val motionEnergy: Int,
+    val inferredStyleId: String,
+    val inferredTransitionIntensity: String,
+    val summaryAr: String
+)
+
+/**
+ * Section 20: Pre-export AI Quality Control report
+ */
+data class QualityIssue(
+    val id: String,
+    val severity: String, // "warning" | "info" | "fixed"
+    val categoryAr: String,
+    val shotIndex: Int?,
+    val messageAr: String,
+    val autoFixable: Boolean,
+    val fixed: Boolean = false
+)
+
+data class QualityCheckReport(
+    val passed: Boolean,
+    val scoreOutOf100: Int,
+    val summaryAr: String,
+    val issues: List<QualityIssue>
+)
 
 data class EditPlan(
     val engine: String,
@@ -191,12 +632,14 @@ data class EditPlan(
     val style: CinematicStyle,
     val targetWidth: Int,
     val targetHeight: Int,
+    val targetFps: Int,
     val aspectLabel: String,
     val pacing: EditPacing,
     val keepOriginalAudio: Boolean,
     val musicTrack: BuiltinMusicTrack,
     val musicUriString: String?,
     val musicTitle: String?,
+    val musicLicenseAr: String,
     val enableCameraMotion: Boolean,
     val enableTransitions: Boolean,
     val enableFilmLook: Boolean,
@@ -204,28 +647,86 @@ data class EditPlan(
     val rawClipCount: Int,
     val clips: List<ClipEditDecision>,
     val validationPassed: Boolean,
-    val validationChecks: List<String>
+    val validationChecks: List<String>,
+    // v3.0 studio fields
+    val productionMode: ProductionMode = ProductionMode.AUTO_DIRECTOR,
+    val versionPreset: ExportVersionPreset = ExportVersionPreset.MAIN_DIRECTOR,
+    val transitionIntensity: TransitionIntensity = TransitionIntensity.AUTO,
+    val musicVolume: Float = 0.72f,
+    val originalVolume: Float = 0.40f,
+    val sfxVolume: Float = 0.45f,
+    val enableBeatSync: Boolean = true,
+    val musicBpm: Int = 0,
+    val beatTimestampsMs: List<Long> = emptyList(),
+    val waveformPeaks: List<Float> = emptyList(),
+    val sfxCues: List<SfxCue> = emptyList(),
+    val lutPath: String? = null,
+    val lutStrength: Float = 0.85f,
+    val titleOverlay: TitleOverlayConfig = TitleOverlayConfig(),
+    val enableAudioEnhance: Boolean = true,
+    val enableAudioDucking: Boolean = true,
+    val enableWindReduction: Boolean = true,
+    val enableStabilizeHint: Boolean = true,
+    val enableDenoise: Boolean = false,
+    val enableSharpen: Boolean = true,
+    val qualityReport: QualityCheckReport? = null,
+    val excludedClips: List<Pair<Int, String>> = emptyList() // (userOrder, reasonAr)
 ) {
     val totalDurationMs: Long
         get() = clips.sumOf { it.effectiveDurationMs }
 }
 
 data class ProjectSettings(
-    val style: CinematicStyle = CinematicStyle.TEAL_ORANGE,
+    val productionMode: ProductionMode = ProductionMode.AUTO_DIRECTOR,
+    val controlLevel: ControlLevel = ControlLevel.SMART_ASSIST,
+    val style: CinematicStyle = CinematicStyle.AUTO,
+    val lutStrength: Float = 0.85f,
+    val customLutUriString: String? = null,
+    val customLutName: String? = null,
     val quality: ExportQuality = ExportQuality.Q1080P,
+    val fpsChoice: ExportFpsChoice = ExportFpsChoice.AUTO,
     val aspectChoice: AspectChoice = AspectChoice.AUTO,
     val pacing: EditPacing = EditPacing.BALANCED,
+    val targetDurationSec: Int = 0, // 0 = auto
+    val retentionPercent: Int = 85, // 40..100% Smart Highlights retention
+    val smartHook: Boolean = false,
+    val preserveChronology: Boolean = true,
     val musicTrack: BuiltinMusicTrack = BuiltinMusicTrack.EPIC_HORIZON,
+    val musicUriString: String? = null,
+    val musicTitle: String? = null,
+    val musicLicenseAr: String = "مدمج مرخّص للاستخدام التجاري",
+    val musicVolume: Float = 0.72f,
+    val originalVolume: Float = 0.40f,
+    val sfxVolume: Float = 0.45f,
     val keepOriginalAudio: Boolean = true,
+    val enableBeatSync: Boolean = true,
+    val enableAudioEnhance: Boolean = true,
+    val enableAudioDucking: Boolean = true,
+    val enableWindReduction: Boolean = true,
     val enableSpeedEffects: Boolean = true,
     val enableColorGrading: Boolean = true,
     val enableCameraMotion: Boolean = true,
+    val zoomIntensity: Float = 0.55f,
     val enableTransitions: Boolean = true,
+    val transitionIntensity: TransitionIntensity = TransitionIntensity.AUTO,
     val enableFilmLook: Boolean = true,
     val enableCinemaBars: Boolean = false,
+    val enableStabilize: Boolean = true,
+    val enableDenoise: Boolean = false,
+    val enableSharpen: Boolean = true,
     val allowGeminiAnalysis: Boolean = false,
-    val musicUriString: String? = null,
-    val musicTitle: String? = null
+    val customPromptAr: String = "",
+    val versionPreset: ExportVersionPreset = ExportVersionPreset.MAIN_DIRECTOR,
+    val titleOverlay: TitleOverlayConfig = TitleOverlayConfig(),
+    val referenceProfile: ReferenceVideoProfile? = null
+)
+
+data class ProjectMeta(
+    val id: String,
+    val name: String,
+    val updatedAtMs: Long,
+    val clipCount: Int,
+    val modeLabelAr: String
 )
 
 data class ExportResult(
@@ -235,12 +736,22 @@ data class ExportResult(
     val durationMs: Long,
     val width: Int,
     val height: Int,
+    val isProxy: Boolean = false,
     val plan: EditPlan
+)
+
+data class CommandHistoryEntry(
+    val commandText: String,
+    val summaryAr: String,
+    val timestampMs: Long,
+    val previousSettings: ProjectSettings
 )
 
 sealed interface PipelineState {
     data object Idle : PipelineState
     data class Running(
+        val stageIndex: Int,
+        val totalStages: Int,
         val stageLabelAr: String,
         val progressPercent: Int,
         val detailAr: String = ""

@@ -151,8 +151,9 @@ class LocalMediaInspector(private val context: Context) {
         val safeDur = durationMs.coerceAtLeast(500L)
         val actualCount = when {
             safeDur < 3000L -> 2
-            safeDur < 7000L -> 3
-            else -> count.coerceIn(3, 6)
+            safeDur < 7000L -> 4
+            safeDur < 15000L -> 6
+            else -> count.coerceIn(5, 8)
         }
         val retriever = MediaMetadataRetriever()
         try {

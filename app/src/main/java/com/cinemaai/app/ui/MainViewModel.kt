@@ -6,19 +6,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.cinemaai.app.data.LocalMediaInspector
 import com.cinemaai.app.data.ProjectRepository
-import com.cinemaai.app.engine.EditPlanner
-import com.cinemaai.app.engine.GeminiDirectorClient
-import com.cinemaai.app.engine.LocalVideoAnalyzer
-import com.cinemaai.app.engine.Media3ExportEngine
-import com.cinemaai.app.model.AspectChoice
-import com.cinemaai.app.model.BuiltinMusicTrack
-import com.cinemaai.app.model.CinematicStyle
-import com.cinemaai.app.model.ClipItem
-import com.cinemaai.app.model.EditPacing
-import com.cinemaai.app.model.EditPlan
-import com.cinemaai.app.model.ExportQuality
-import com.cinemaai.app.model.PipelineState
-import com.cinemaai.app.model.ProjectSettings
+import com.cinemaai.app.engine.*
+import com.cinemaai.app.model.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,7 +22,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val inspector = LocalMediaInspector(application)
     private val localAnalyzer = LocalVideoAnalyzer()
     private val geminiClient = GeminiDirectorClient()
+    private val musicAnalyzer = MusicBeatAnalyzer(application)
+    private val musicClient = MusicLibraryClient()
     private val exporter = Media3ExportEngine(application)
+
+    private val _activeTab = MutableStateFlow(StudioTab.PROJECT)
+    val activeTab: StateFlow<StudioTab> = _activeTab.asStateFlow()
+
+    private val _projects = MutableStateFlow(repo.listProjects())
+    val projects: StateFlow<List<ProjectMeta>> = _projects.asStateFlow()
+
+    private val _activeProjectId = MutableStateFlow(repo.getActiveProjectId())
+    val activeProjectId: StateFlow<String> = _activeProjectId.asStateFlow()
 
     private val _clips = MutableStateFlow(repo.loadClips())
     val clips: StateFlow<List<ClipItem>> = _clips.asStateFlow()
@@ -41,8 +41,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _settings = MutableStateFlow(repo.loadSettings())
     val settings: StateFlow<ProjectSettings> = _settings.asStateFlow()
 
+    private val _analyses = MutableStateFlow<List<ClipAnalysis>>(emptyList())
+    val analyses: StateFlow<List<ClipAnalysis>> = _analyses.asStateFlow()
+
+    private val _currentPlan = MutableStateFlow<EditPlan?>(null)
+    val currentPlan: StateFlow<EditPlan?> = _currentPlan.asStateFlow()
+
+    private val _musicAnalysis = MutableStateFlow<MusicAnalysis?>(null)
+    val musicAnalysis: StateFlow<MusicAnalysis?> = _musicAnalysis.asStateFlow()
+
+    private val _onlineResults = MutableStateFlow<List<OnlineMusicItem>>(emptyList())
+    val onlineResults: StateFlow<List<OnlineMusicItem>> = _onlineResults.asStateFlow()
+
+    private val _isSearchingMusic = MutableStateFlow(false)
+    val isSearchingMusic: StateFlow<Boolean> = _isSearchingMusic.asStateFlow()
+
+    private val _favorites = MutableStateFlow(repo.getFavoriteTrackIds())
+    val favorites: StateFlow<Set<String>> = _favorites.asStateFlow()
+
+    private val _userStyleProfile = MutableStateFlow(repo.loadUserStyleProfile())
+    val userStyleProfile: StateFlow<UserEditingStyleProfile> = _userStyleProfile.asStateFlow()
+
     private val _hasSavedGeminiKey = MutableStateFlow(repo.getGeminiApiKey().isNotBlank())
     val hasSavedGeminiKey: StateFlow<Boolean> = _hasSavedGeminiKey.asStateFlow()
+
+    private val _hasJamendoKey = MutableStateFlow(repo.getApiKey("jamendo").isNotBlank())
+    val hasJamendoKey: StateFlow<Boolean> = _hasJamendoKey.asStateFlow()
+
+    private val _hasFreesoundKey = MutableStateFlow(repo.getApiKey("freesound").isNotBlank())
+    val hasFreesoundKey: StateFlow<Boolean> = _hasFreesoundKey.asStateFlow()
 
     private val _pipelineState = MutableStateFlow<PipelineState>(PipelineState.Idle)
     val pipelineState: StateFlow<PipelineState> = _pipelineState.asStateFlow()
@@ -50,16 +77,74 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _lastPlanJson = MutableStateFlow(repo.getLastPlanJson())
     val lastPlanJson: StateFlow<String> = _lastPlanJson.asStateFlow()
 
+    private val _lastExportResult = MutableStateFlow<ExportResult?>(null)
+    val lastExportResult: StateFlow<ExportResult?> = _lastExportResult.asStateFlow()
+
+    private val _commandHistory = MutableStateFlow<List<CommandHistoryEntry>>(emptyList())
+    val commandHistory: StateFlow<List<CommandHistoryEntry>> = _commandHistory.asStateFlow()
+
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
-    private var lastBuiltPlan: EditPlan? = null
+    // Undo / Redo stacks for Timeline manual shot edits
+    private val undoStack = ArrayDeque<EditPlan>()
+    private val redoStack = ArrayDeque<EditPlan>()
+    private val _canUndo = MutableStateFlow(false)
+    val canUndo: StateFlow<Boolean> = _canUndo.asStateFlow()
+    private val _canRedo = MutableStateFlow(false)
+    val canRedo: StateFlow<Boolean> = _canRedo.asStateFlow()
+
     private var activeJob: Job? = null
+
+    init {
+        analyzeSelectedMusicInBackground(_settings.value.musicTrack, _settings.value.musicUriString)
+    }
+
+    fun selectTab(tab: StudioTab) {
+        _activeTab.value = tab
+    }
 
     fun clearToast() {
         _toastMessage.value = null
     }
 
+    // ---- Multi-Project Operations ----
+    fun createProject(name: String) {
+        activeJob?.cancel()
+        val meta = repo.createNewProject(name.ifBlank { "مشروع ${_projects.value.size + 1}" })
+        reloadActiveProject()
+        _toastMessage.value = "تم إنشاء «${meta.name}»."
+    }
+
+    fun switchProject(projectId: String) {
+        activeJob?.cancel()
+        repo.switchProject(projectId)
+        reloadActiveProject()
+        _toastMessage.value = "تم التبديل للمشروع."
+    }
+
+    fun deleteProject(projectId: String) {
+        activeJob?.cancel()
+        repo.deleteProject(projectId)
+        reloadActiveProject()
+    }
+
+    private fun reloadActiveProject() {
+        _activeProjectId.value = repo.getActiveProjectId()
+        _projects.value = repo.listProjects()
+        _clips.value = repo.loadClips()
+        _settings.value = repo.loadSettings()
+        _lastPlanJson.value = repo.getLastPlanJson()
+        _analyses.value = emptyList()
+        _currentPlan.value = null
+        _lastExportResult.value = null
+        _pipelineState.value = PipelineState.Idle
+        undoStack.clear()
+        redoStack.clear()
+        refreshUndoFlags()
+    }
+
+    // ---- Video Clip Management ----
     fun addVideoUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
         val remainingSlots = (MAX_CLIPS - _clips.value.size).coerceAtLeast(0)
@@ -73,10 +158,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             var addedCount = 0
             for (uri in toAdd) {
                 val uriStr = uri.toString()
-                if (current.any { it.uriString == uriStr }) {
-                    _toastMessage.value = "هذا الفيديو مضاف مسبقًا في المشروع."
-                    continue
-                }
+                if (current.any { it.uriString == uriStr }) continue
                 try {
                     val item = withContext(Dispatchers.IO) {
                         inspector.inspectVideo(uri, current.size + 1)
@@ -89,7 +171,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (addedCount > 0) {
                 commitClips(current)
-                _toastMessage.value = "تمت إضافة $addedCount ${if (addedCount == 1) "مقطع" else "مقاطع"} من ذاكرة الهاتف."
+                _toastMessage.value = "تمت إضافة $addedCount ${if (addedCount == 1) "مقطع" else "مقاطع"} بنجاح."
             }
         }
     }
@@ -107,11 +189,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 withContext(Dispatchers.IO) { inspector.cleanupThumbnail(old.thumbnailPath) }
                 current[idx] = updated
                 commitClips(current)
-                _toastMessage.value = "تم استبدال المقطع #${idx + 1} في نفس ترتيبه."
+                _analyses.value = _analyses.value.filterNot { it.clipId == clipId }
+                _toastMessage.value = "تم استبدال المقطع #${idx + 1}."
             } catch (e: Exception) {
                 _toastMessage.value = e.message ?: "تعذّر استبدال المقطع."
             }
         }
+    }
+
+    fun setClipKeepPriority(clipId: String, priority: ClipKeepPriority) {
+        val next = _clips.value.map { if (it.id == clipId) it.copy(keepPriority = priority) else it }
+        commitClips(next)
+        rebuildPlanIfAnalyzed()
     }
 
     fun moveClipUp(index: Int) {
@@ -120,6 +209,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val item = current.removeAt(index)
         current.add(index - 1, item)
         commitClips(current)
+        rebuildPlanIfAnalyzed()
     }
 
     fun moveClipDown(index: Int) {
@@ -128,6 +218,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val item = current.removeAt(index)
         current.add(index + 1, item)
         commitClips(current)
+        rebuildPlanIfAnalyzed()
     }
 
     fun deleteClip(clipId: String) {
@@ -137,9 +228,167 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val removed = current.removeAt(idx)
         viewModelScope.launch(Dispatchers.IO) { inspector.cleanupThumbnail(removed.thumbnailPath) }
         commitClips(current)
-        _toastMessage.value = "تم حذف المقطع وتحديث الترتيب."
+        _analyses.value = _analyses.value.filterNot { it.clipId == clipId }
+        rebuildPlanIfAnalyzed()
+        _toastMessage.value = "تمت إزالة المقطع من المشروع."
     }
 
+    // ---- Section 19: Reference Video Style Import ----
+    fun analyzeReferenceVideo(uri: Uri) {
+        viewModelScope.launch {
+            _toastMessage.value = "جاري تحليل أسلوب الفيديو المرجعي..."
+            try {
+                val profile = withContext(Dispatchers.IO) {
+                    val info = inspector.inspectVideo(uri, 0, existingId = "ref_temp")
+                    val frames = inspector.sampleFramesForAnalysis(uri, info.durationMs, count = 8, maxEdge = 240)
+                    try {
+                        localAnalyzer.analyzeReferenceVideo(info.displayName, info.durationMs, frames)
+                    } finally {
+                        frames.forEach { it.bitmap.recycle() }
+                        inspector.cleanupThumbnail(info.thumbnailPath)
+                    }
+                }
+                val inferredStyle = CinematicStyle.fromId(profile.inferredStyleId)
+                val inferredPacing = EditPacing.entries.firstOrNull { it.id == profile.pacingId } ?: EditPacing.BALANCED
+                val inferredTrans = TransitionIntensity.fromId(profile.inferredTransitionIntensity)
+                updateSettings(
+                    _settings.value.copy(
+                        referenceProfile = profile,
+                        style = inferredStyle,
+                        pacing = inferredPacing,
+                        transitionIntensity = inferredTrans
+                    )
+                )
+                rebuildPlanIfAnalyzed()
+                _toastMessage.value = "تم تطبيق أسلوب الفيديو المرجعي بنجاح!"
+            } catch (e: Exception) {
+                _toastMessage.value = e.message ?: "تعذّر تحليل الفيديو المرجعي."
+            }
+        }
+    }
+
+    fun clearReferenceVideo() {
+        updateSettings(_settings.value.copy(referenceProfile = null))
+    }
+
+    // ---- Section 8: Import .cube 3D LUT ----
+    fun importCubeLut(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                inspector.tryPersistReadPermission(uri)
+                val parsed = withContext(Dispatchers.IO) {
+                    CubeLutParser.parseCubeFromUri(getApplication(), uri)
+                }
+                parsed.atlasBitmap.recycle()
+                updateSettings(
+                    _settings.value.copy(
+                        style = CinematicStyle.CUSTOM_LUT,
+                        customLutUriString = uri.toString(),
+                        customLutName = parsed.title,
+                        enableColorGrading = true
+                    )
+                )
+                rebuildPlanIfAnalyzed()
+                _toastMessage.value = "تم استيراد ملف LUT: ${parsed.title}"
+            } catch (e: Exception) {
+                _toastMessage.value = e.message ?: "ملف .cube غير صالح."
+            }
+        }
+    }
+
+    // ---- Section 4: Production Modes & Settings ----
+    fun applyProductionMode(mode: ProductionMode) {
+        val pacing = EditPacing.entries.firstOrNull { it.id == mode.defaultPacingId } ?: EditPacing.BALANCED
+        val music = BuiltinMusicTrack.fromId(mode.defaultMusicId)
+        val style = CinematicStyle.fromId(mode.defaultStyleId)
+        updateSettings(
+            _settings.value.copy(
+                productionMode = mode,
+                style = style,
+                pacing = pacing,
+                musicTrack = music,
+                musicVolume = mode.defaultMusicVol,
+                originalVolume = mode.defaultOriginalVol,
+                sfxVolume = mode.defaultSfxVol,
+                preserveChronology = mode.preserveChronology,
+                smartHook = mode.smartHookDefault,
+                zoomIntensity = mode.zoomIntensity,
+                enableCinemaBars = mode.enableCinemaBars
+            )
+        )
+        analyzeSelectedMusicInBackground(music, _settings.value.musicUriString)
+        rebuildPlanIfAnalyzed()
+        _toastMessage.value = "تم تفعيل نمط «${mode.labelAr}»."
+    }
+
+    fun applyUserStyleProfile() {
+        val p = _userStyleProfile.value
+        updateSettings(
+            _settings.value.copy(
+                productionMode = ProductionMode.fromId(p.preferredModeId),
+                style = CinematicStyle.fromId(p.preferredStyleId),
+                transitionIntensity = TransitionIntensity.fromId(p.preferredTransitionIntensity),
+                pacing = EditPacing.entries.firstOrNull { it.id == p.preferredPacingId } ?: EditPacing.BALANCED,
+                zoomIntensity = p.preferredZoomIntensity,
+                enableCinemaBars = p.preferredCinemaBars,
+                musicTrack = BuiltinMusicTrack.fromId(p.preferredMusicId),
+                lutStrength = p.preferredLutStrength
+            )
+        )
+        rebuildPlanIfAnalyzed()
+        _toastMessage.value = "تم تطبيق بصمتك الخاصة كمصور!"
+    }
+
+    fun setStyleLearningEnabled(enabled: Boolean) {
+        val updated = _userStyleProfile.value.copy(learningEnabled = enabled)
+        _userStyleProfile.value = updated
+        repo.saveUserStyleProfile(updated)
+    }
+
+    fun resetUserStyleProfile() {
+        repo.resetUserStyleProfile()
+        _userStyleProfile.value = repo.loadUserStyleProfile()
+        _toastMessage.value = "تم مسح ملف أسلوبي الشخصي."
+    }
+
+    fun setControlLevel(level: ControlLevel) = updateSettings(_settings.value.copy(controlLevel = level))
+    fun setStyle(style: CinematicStyle) { updateSettings(_settings.value.copy(style = style)); rebuildPlanIfAnalyzed() }
+    fun setLutStrength(v: Float) { updateSettings(_settings.value.copy(lutStrength = v.coerceIn(0f, 1f))); rebuildPlanIfAnalyzed() }
+    fun setQuality(quality: ExportQuality) = updateSettings(_settings.value.copy(quality = quality))
+    fun setFpsChoice(fps: ExportFpsChoice) = updateSettings(_settings.value.copy(fpsChoice = fps))
+    fun setAspect(aspect: AspectChoice) { updateSettings(_settings.value.copy(aspectChoice = aspect)); rebuildPlanIfAnalyzed() }
+    fun setPacing(pacing: EditPacing) { updateSettings(_settings.value.copy(pacing = pacing)); rebuildPlanIfAnalyzed() }
+    fun setRetentionPercent(pct: Int) { updateSettings(_settings.value.copy(retentionPercent = pct.coerceIn(40, 100))); rebuildPlanIfAnalyzed() }
+    fun setTargetDurationSec(sec: Int) { updateSettings(_settings.value.copy(targetDurationSec = sec.coerceIn(0, 600))); rebuildPlanIfAnalyzed() }
+    fun setSmartHook(v: Boolean) { updateSettings(_settings.value.copy(smartHook = v)); rebuildPlanIfAnalyzed() }
+    fun setPreserveChronology(v: Boolean) { updateSettings(_settings.value.copy(preserveChronology = v)); rebuildPlanIfAnalyzed() }
+    fun setMusicVolume(v: Float) { updateSettings(_settings.value.copy(musicVolume = v.coerceIn(0f, 1f))); rebuildPlanIfAnalyzed() }
+    fun setOriginalVolume(v: Float) { updateSettings(_settings.value.copy(originalVolume = v.coerceIn(0f, 1f))); rebuildPlanIfAnalyzed() }
+    fun setSfxVolume(v: Float) { updateSettings(_settings.value.copy(sfxVolume = v.coerceIn(0f, 1f))); rebuildPlanIfAnalyzed() }
+    fun setKeepOriginalAudio(v: Boolean) { updateSettings(_settings.value.copy(keepOriginalAudio = v)); rebuildPlanIfAnalyzed() }
+    fun setEnableBeatSync(v: Boolean) { updateSettings(_settings.value.copy(enableBeatSync = v)); rebuildPlanIfAnalyzed() }
+    fun setEnableAudioEnhance(v: Boolean) = updateSettings(_settings.value.copy(enableAudioEnhance = v))
+    fun setEnableAudioDucking(v: Boolean) = updateSettings(_settings.value.copy(enableAudioDucking = v))
+    fun setEnableWindReduction(v: Boolean) = updateSettings(_settings.value.copy(enableWindReduction = v))
+    fun setEnableSpeedEffects(v: Boolean) { updateSettings(_settings.value.copy(enableSpeedEffects = v)); rebuildPlanIfAnalyzed() }
+    fun setEnableColorGrading(v: Boolean) { updateSettings(_settings.value.copy(enableColorGrading = v)); rebuildPlanIfAnalyzed() }
+    fun setEnableCameraMotion(v: Boolean) { updateSettings(_settings.value.copy(enableCameraMotion = v)); rebuildPlanIfAnalyzed() }
+    fun setZoomIntensity(v: Float) { updateSettings(_settings.value.copy(zoomIntensity = v.coerceIn(0f, 1f))); rebuildPlanIfAnalyzed() }
+    fun setEnableTransitions(v: Boolean) { updateSettings(_settings.value.copy(enableTransitions = v)); rebuildPlanIfAnalyzed() }
+    fun setTransitionIntensity(ti: TransitionIntensity) {
+        updateSettings(_settings.value.copy(transitionIntensity = ti, enableTransitions = ti != TransitionIntensity.NONE))
+        rebuildPlanIfAnalyzed()
+    }
+    fun setEnableFilmLook(v: Boolean) { updateSettings(_settings.value.copy(enableFilmLook = v)); rebuildPlanIfAnalyzed() }
+    fun setEnableCinemaBars(v: Boolean) { updateSettings(_settings.value.copy(enableCinemaBars = v)); rebuildPlanIfAnalyzed() }
+    fun setEnableStabilize(v: Boolean) = updateSettings(_settings.value.copy(enableStabilize = v))
+    fun setEnableDenoise(v: Boolean) = updateSettings(_settings.value.copy(enableDenoise = v))
+    fun setEnableSharpen(v: Boolean) = updateSettings(_settings.value.copy(enableSharpen = v))
+    fun setAllowGemini(v: Boolean) = updateSettings(_settings.value.copy(allowGeminiAnalysis = v))
+    fun setVersionPreset(preset: ExportVersionPreset) { updateSettings(_settings.value.copy(versionPreset = preset)); rebuildPlanIfAnalyzed() }
+    fun updateTitleOverlay(config: TitleOverlayConfig) { updateSettings(_settings.value.copy(titleOverlay = config)); rebuildPlanIfAnalyzed() }
+
+    // ---- Music Library & Beat Sync ----
     fun selectMusicUri(uri: Uri) {
         viewModelScope.launch {
             val (name, _) = withContext(Dispatchers.IO) { inspector.inspectAudioDuration(uri) }
@@ -147,200 +396,438 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _settings.value.copy(
                     musicTrack = BuiltinMusicTrack.CUSTOM,
                     musicUriString = uri.toString(),
-                    musicTitle = name
+                    musicTitle = name,
+                    musicLicenseAr = "ملف مستورد من جهاز المستخدم"
                 )
             )
+            analyzeSelectedMusicInBackground(BuiltinMusicTrack.CUSTOM, uri.toString())
             _toastMessage.value = "تم اختيار الموسيقى: $name"
         }
+    }
+
+    fun selectOnlineMusic(item: OnlineMusicItem) {
+        updateSettings(
+            _settings.value.copy(
+                musicTrack = BuiltinMusicTrack.CUSTOM,
+                musicUriString = item.streamUrl,
+                musicTitle = "${item.title} — ${item.artist}",
+                musicLicenseAr = "${item.source}: ${item.licenseLabel}"
+            )
+        )
+        _toastMessage.value = "تم اختيار «${item.title}» (${item.licenseLabel})"
     }
 
     fun selectBuiltinMusic(track: BuiltinMusicTrack) {
         updateSettings(
             _settings.value.copy(
                 musicTrack = track,
-                musicUriString = if (track == BuiltinMusicTrack.CUSTOM) _settings.value.musicUriString else null,
-                musicTitle = if (track == BuiltinMusicTrack.CUSTOM) _settings.value.musicTitle else null
+                musicUriString = null,
+                musicTitle = track.labelAr,
+                musicLicenseAr = track.licenseInfoAr
             )
         )
+        analyzeSelectedMusicInBackground(track, null)
+        rebuildPlanIfAnalyzed()
     }
 
-    fun clearMusic() {
-        updateSettings(_settings.value.copy(musicTrack = BuiltinMusicTrack.NONE, musicUriString = null, musicTitle = null))
+    fun toggleFavoriteTrack(trackId: String) {
+        _favorites.value = repo.toggleFavoriteTrack(trackId)
     }
 
-    fun setStyle(style: CinematicStyle) = updateSettings(_settings.value.copy(style = style))
-    fun setQuality(quality: ExportQuality) = updateSettings(_settings.value.copy(quality = quality))
-    fun setAspect(aspect: AspectChoice) = updateSettings(_settings.value.copy(aspectChoice = aspect))
-    fun setPacing(pacing: EditPacing) = updateSettings(_settings.value.copy(pacing = pacing))
-    fun setKeepOriginalAudio(v: Boolean) = updateSettings(_settings.value.copy(keepOriginalAudio = v))
-    fun setEnableSpeedEffects(v: Boolean) = updateSettings(_settings.value.copy(enableSpeedEffects = v))
-    fun setEnableColorGrading(v: Boolean) = updateSettings(_settings.value.copy(enableColorGrading = v))
-    fun setEnableCameraMotion(v: Boolean) = updateSettings(_settings.value.copy(enableCameraMotion = v))
-    fun setEnableTransitions(v: Boolean) = updateSettings(_settings.value.copy(enableTransitions = v))
-    fun setEnableFilmLook(v: Boolean) = updateSettings(_settings.value.copy(enableFilmLook = v))
-    fun setEnableCinemaBars(v: Boolean) = updateSettings(_settings.value.copy(enableCinemaBars = v))
-    fun setAllowGemini(v: Boolean) = updateSettings(_settings.value.copy(allowGeminiAnalysis = v))
+    fun searchOnlineMusic(source: String, query: String) {
+        viewModelScope.launch {
+            _isSearchingMusic.value = true
+            val res = withContext(Dispatchers.IO) {
+                if (source == "freesound") {
+                    musicClient.searchFreesoundSfx(repo.getApiKey("freesound"), query)
+                } else {
+                    musicClient.searchJamendo(repo.getApiKey("jamendo"), query)
+                }
+            }
+            _isSearchingMusic.value = false
+            res.onSuccess { list ->
+                _onlineResults.value = list
+                if (list.isEmpty()) _toastMessage.value = "لم يتم العثور على نتائج مطابقة."
+            }.onFailure { err ->
+                _toastMessage.value = err.message ?: "تعذّر البحث."
+            }
+        }
+    }
 
-    fun saveGeminiKey(rawKey: String) {
-        if (rawKey.isBlank()) {
-            _toastMessage.value = "يرجى لصق مفتاح Gemini API أولًا."
+    private fun analyzeSelectedMusicInBackground(track: BuiltinMusicTrack, customUri: String?) {
+        if (track == BuiltinMusicTrack.NONE) {
+            _musicAnalysis.value = null
             return
         }
+        viewModelScope.launch(Dispatchers.IO) {
+            val uri: Uri? = if (track == BuiltinMusicTrack.CUSTOM) {
+                customUri?.takeIf { it.startsWith("content://") || it.startsWith("file://") }?.let { Uri.parse(it) }
+            } else {
+                val resId = getApplication<Application>().resources.getIdentifier(track.rawResName, "raw", getApplication<Application>().packageName)
+                if (resId != 0) Uri.parse("android.resource://${getApplication<Application>().packageName}/$resId") else null
+            }
+            if (uri != null) {
+                val ma = musicAnalyzer.analyzeTrack(uri, uri.toString(), track.bpmHint.ifZero(100))
+                _musicAnalysis.value = ma
+            }
+        }
+    }
+
+    private fun Int.ifZero(fallback: Int): Int = if (this <= 0) fallback else this
+
+    // ---- Encrypted Keys ----
+    fun saveGeminiKey(rawKey: String) {
+        if (rawKey.isBlank()) return
         repo.saveGeminiApiKey(rawKey)
         _hasSavedGeminiKey.value = true
-        _toastMessage.value = "تم حفظ مفتاح Gemini مشفّرًا داخل جهازك فقط."
+        _toastMessage.value = "تم حفظ مفتاح Gemini مشفّرًا داخل جهازك."
     }
 
     fun clearGeminiKey() {
         repo.clearGeminiApiKey()
         _hasSavedGeminiKey.value = false
-        _toastMessage.value = "تم مسح مفتاح Gemini من الجهاز."
+        _toastMessage.value = "تم مسح مفتاح Gemini."
     }
 
-    fun newProject() {
-        activeJob?.cancel()
-        val old = _clips.value
-        viewModelScope.launch(Dispatchers.IO) {
-            old.forEach { inspector.cleanupThumbnail(it.thumbnailPath) }
+    fun saveServiceKey(slot: String, rawKey: String) {
+        if (rawKey.isBlank()) return
+        repo.saveApiKey(slot, rawKey)
+        if (slot == "jamendo") _hasJamendoKey.value = true
+        if (slot == "freesound") _hasFreesoundKey.value = true
+        _toastMessage.value = "تم حفظ المفتاح مشفّرًا على جهازك."
+    }
+
+    // ---- Section 15: Arabic Natural Language Command Assistant ----
+    fun runArabicCommand(commandText: String) {
+        val text = commandText.trim()
+        if (text.isBlank()) return
+        viewModelScope.launch {
+            val prev = _settings.value
+            val result = withContext(Dispatchers.IO) {
+                geminiClient.parseArabicCommand(
+                    command = text,
+                    current = prev,
+                    clipCount = _clips.value.size,
+                    allowGemini = prev.allowGeminiAnalysis,
+                    apiKey = repo.getGeminiApiKey()
+                )
+            }
+            _commandHistory.value = listOf(
+                CommandHistoryEntry(text, result.summaryAr, System.currentTimeMillis(), prev)
+            ) + _commandHistory.value.take(15)
+
+            updateSettings(result.updatedSettings)
+            result.targetExcludeClipOrder?.let { ord ->
+                _clips.value.firstOrNull { it.userOrder == ord }?.let { setClipKeepPriority(it.id, ClipKeepPriority.EXCLUDED) }
+            }
+            result.targetSlowMoClipOrder?.let { ord ->
+                val cur = _currentPlan.value
+                if (cur != null) {
+                    pushUndo(cur)
+                    val updatedClips = cur.clips.map { if (it.userOrder == ord) it.copy(speed = 0.65f, speedRampLabelAr = "حركة بطيئة بطلبك 0.65×") else it }
+                    _currentPlan.value = cur.copy(clips = updatedClips)
+                }
+            }
+            rebuildPlanIfAnalyzed()
+            _toastMessage.value = result.summaryAr
         }
-        _clips.value = emptyList()
-        lastBuiltPlan = null
-        _lastPlanJson.value = ""
-        _pipelineState.value = PipelineState.Idle
-        repo.clearProject()
-        _toastMessage.value = "تم بدء مشروع جديد."
+    }
+
+    fun undoLastCommand() {
+        val list = _commandHistory.value
+        val latest = list.firstOrNull() ?: return
+        updateSettings(latest.previousSettings)
+        _commandHistory.value = list.drop(1)
+        rebuildPlanIfAnalyzed()
+        _toastMessage.value = "تم التراجع عن آخر أمر."
+    }
+
+    // ---- Section 16: Timeline Shot Editing + Undo/Redo ----
+    fun updateShotInTimeline(shotIndex: Int, updater: (ClipEditDecision) -> ClipEditDecision) {
+        val plan = _currentPlan.value ?: return
+        pushUndo(plan)
+        val nextClips = plan.clips.map { if (it.shotIndex == shotIndex) updater(it) else it }
+        val updated = plan.copy(clips = nextClips)
+        _currentPlan.value = updated
+        val json = CinemaDirectorPlanner.serializePlanJson(updated)
+        _lastPlanJson.value = json
+        repo.saveLastPlanJson(json)
+    }
+
+    fun undoTimelineEdit() {
+        if (undoStack.isEmpty()) return
+        _currentPlan.value?.let { redoStack.addLast(it) }
+        _currentPlan.value = undoStack.removeLast()
+        refreshUndoFlags()
+    }
+
+    fun redoTimelineEdit() {
+        if (redoStack.isEmpty()) return
+        _currentPlan.value?.let { undoStack.addLast(it) }
+        _currentPlan.value = redoStack.removeLast()
+        refreshUndoFlags()
+    }
+
+    private fun pushUndo(plan: EditPlan) {
+        undoStack.addLast(plan)
+        if (undoStack.size > 20) undoStack.removeFirst()
+        redoStack.clear()
+        refreshUndoFlags()
+    }
+
+    private fun refreshUndoFlags() {
+        _canUndo.value = undoStack.isNotEmpty()
+        _canRedo.value = redoStack.isNotEmpty()
+    }
+
+    // ---- Section 20: Auto-Fix Quality Issues ----
+    fun autoFixQualityIssues() {
+        val plan = _currentPlan.value ?: return
+        pushUndo(plan)
+        val fixed = CinemaDirectorPlanner.autoFixQualityIssues(plan, _clips.value, _analyses.value)
+        _currentPlan.value = fixed
+        val json = CinemaDirectorPlanner.serializePlanJson(fixed)
+        _lastPlanJson.value = json
+        repo.saveLastPlanJson(json)
+        _toastMessage.value = "تم إصلاح ملاحظات الجودة تلقائيًا!"
+    }
+
+    // ---- Analyze Only (populate Director & Timeline without exporting yet!) ----
+    fun analyzeAndPlanOnly() {
+        val currentClips = _clips.value
+        if (currentClips.isEmpty()) {
+            _toastMessage.value = "أضف فيديو واحدًا على الأقل أولًا."
+            return
+        }
+        activeJob?.cancel()
+        activeJob = viewModelScope.launch {
+            try {
+                buildFullAnalysisAndPlan(currentClips, _settings.value, _settings.value.versionPreset)
+                _pipelineState.value = PipelineState.Idle
+                _activeTab.value = StudioTab.DIRECTOR
+                _toastMessage.value = "اكتمل التحليل! راجع قرارات المخرج الذكي والتايم لاين."
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                _pipelineState.value = PipelineState.Idle
+            } catch (e: Exception) {
+                _pipelineState.value = PipelineState.Error(e.message ?: "تعذّر تحليل المقاطع.")
+            }
+        }
+    }
+
+    // ---- Full 10-Stage AI Production Pipeline (Final MP4 or Fast 480p Proxy Preview) ----
+    fun createVideo(
+        reuseCachedPlan: Boolean = false,
+        proxyMode: Boolean = false,
+        versionOverride: ExportVersionPreset? = null
+    ) {
+        val currentClips = _clips.value
+        if (currentClips.isEmpty()) {
+            _toastMessage.value = "يرجى إضافة فيديو واحد على الأقل أولًا."
+            return
+        }
+        val currentSettings = _settings.value
+        val preset = versionOverride ?: currentSettings.versionPreset
+        activeJob?.cancel()
+        activeJob = viewModelScope.launch {
+            try {
+                val plan: EditPlan = if (reuseCachedPlan && versionOverride == null && _currentPlan.value != null && _currentPlan.value!!.rawClipCount == currentClips.size) {
+                    _currentPlan.value!!
+                } else {
+                    buildFullAnalysisAndPlan(currentClips, currentSettings, preset)
+                }
+
+                // Stage 9: QC & Stage 10: Real GPU Export
+                _pipelineState.value = PipelineState.Running(
+                    stageIndex = 9,
+                    totalStages = 10,
+                    stageLabelAr = "مراجعة الجودة النهائية قبل التصدير...",
+                    progressPercent = 34,
+                    detailAr = plan.qualityReport?.summaryAr ?: ""
+                )
+
+                val result = exporter.exportVideo(
+                    clips = currentClips,
+                    plan = plan,
+                    proxyMode = proxyMode,
+                    onProgress = { pct, msg ->
+                        val mapped = 36 + (pct * 0.64f).toInt().coerceAtMost(64)
+                        _pipelineState.value = PipelineState.Running(
+                            stageIndex = 10,
+                            totalStages = 10,
+                            stageLabelAr = msg,
+                            progressPercent = mapped,
+                            detailAr = "${plan.targetWidth}×${plan.targetHeight} • ${plan.productionMode.labelAr}"
+                        )
+                    }
+                )
+                _lastExportResult.value = result
+                _pipelineState.value = PipelineState.Success(result)
+                if (!proxyMode) {
+                    // Opt-in learning of photographer's editing taste!
+                    val avgShotSec = if (plan.clips.isNotEmpty()) (plan.totalDurationMs / 1000f) / plan.clips.size else 3.5f
+                    repo.recordLearnedChoice(currentSettings, avgShotSec)
+                    _userStyleProfile.value = repo.loadUserStyleProfile()
+                    _activeTab.value = StudioTab.EXPORT
+                    _toastMessage.value = "اكتمل الإخراج وحُفظ في معرض الهاتف (Movies/CinemaAI)!"
+                } else {
+                    _toastMessage.value = "المعاينة السريعة جاهزة!"
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                _pipelineState.value = PipelineState.Idle
+            } catch (e: Exception) {
+                _pipelineState.value = PipelineState.Error(
+                    messageAr = e.message ?: "حدث خطأ غير متوقع أثناء التصدير.",
+                    canRetryWithSavedPlan = _currentPlan.value != null
+                )
+            }
+        }
+    }
+
+    private suspend fun buildFullAnalysisAndPlan(
+        currentClips: List<ClipItem>,
+        currentSettings: ProjectSettings,
+        preset: ExportVersionPreset
+    ): EditPlan {
+        val apiKey = repo.getGeminiApiKey()
+        val canCallGemini = currentSettings.allowGeminiAnalysis && apiKey.isNotBlank()
+        val signatures = mutableListOf<Pair<Int, IntArray>>()
+        val analysesList = mutableListOf<ClipAnalysis>()
+        var geminiCount = 0
+
+        // Reuse cached analysis if clip set hasn't changed and Gemini isn't newly requested
+        val existingByClip = _analyses.value.associateBy { it.clipId }
+
+        for ((idx, clip) in currentClips.withIndex()) {
+            val pct = 4 + ((idx.toFloat() / currentClips.size) * 18f).toInt()
+            _pipelineState.value = PipelineState.Running(
+                stageIndex = 1,
+                totalStages = 10,
+                stageLabelAr = "تحليل الفيديوهات واكتشاف المشاهد والوجوه (${idx + 1}/${currentClips.size})",
+                progressPercent = pct,
+                detailAr = clip.displayName
+            )
+
+            val cached = existingByClip[clip.id]
+            val analysis = if (cached != null && (!canCallGemini || cached.analyzedBy.contains("gemini"))) {
+                cached
+            } else {
+                withContext(Dispatchers.IO) {
+                    val frames = inspector.sampleFramesForAnalysis(
+                        Uri.parse(clip.uriString),
+                        clip.durationMs,
+                        count = 7,
+                        maxEdge = 320
+                    )
+                    try {
+                        val local = localAnalyzer.analyzeClip(clip, frames, currentSettings.pacing, currentSettings.productionMode, signatures)
+                        if (canCallGemini) {
+                            val enhanced = geminiClient.enhanceClipAnalysis(apiKey, clip, local, frames, currentClips.size, currentSettings.productionMode)
+                            if (enhanced != null) { geminiCount++; enhanced } else local
+                        } else local
+                    } finally {
+                        frames.forEach { it.bitmap.recycle() }
+                    }
+                }
+            }
+            analysesList.add(analysis)
+        }
+        _analyses.value = analysesList
+
+        _pipelineState.value = PipelineState.Running(2, 10, "اختيار اللقطات الذهبية وبناء القصة...", 25)
+
+        // Ensure real beat analysis for selected soundtrack
+        val musicA = _musicAnalysis.value ?: withContext(Dispatchers.IO) {
+            val track = preset.musicOverride ?: currentSettings.musicTrack
+            if (track == BuiltinMusicTrack.NONE) null
+            else {
+                val uri = if (track == BuiltinMusicTrack.CUSTOM) {
+                    currentSettings.musicUriString?.takeIf { it.startsWith("content://") || it.startsWith("file://") }?.let { Uri.parse(it) }
+                } else {
+                    val id = getApplication<Application>().resources.getIdentifier(track.rawResName, "raw", getApplication<Application>().packageName)
+                    if (id != 0) Uri.parse("android.resource://${getApplication<Application>().packageName}/$id") else null
+                }
+                uri?.let { musicAnalyzer.analyzeTrack(it, it.toString(), track.bpmHint.ifZero(100)) }
+            }
+        }
+        if (musicA != null) _musicAnalysis.value = musicA
+
+        _pipelineState.value = PipelineState.Running(4, 10, "مزامنة الإيقاع وتوحيد الألوان وتصميم الصوت...", 30)
+
+        val privacyNote = when {
+            !currentSettings.allowGeminiAnalysis -> "تحليل محلي كامل داخل الهاتف (لم يُرسل أي إطار خارجيًا)."
+            apiKey.isBlank() -> "تم استخدام التحليل المحلي داخل الهاتف (لم يُدخل مفتاح Gemini)."
+            geminiCount == 0 -> "تعذّر الاتصال بـ Gemini — تم استخدام التحليل المحلي تلقائيًا."
+            else -> "تم تعزيز التحليل بـ Gemini ($geminiCount/${currentClips.size}) باستخدام إطارات صغيرة فقط."
+        }
+
+        val (built, json) = CinemaDirectorPlanner.buildAndValidatePlan(
+            clips = currentClips,
+            analyses = analysesList,
+            settings = currentSettings,
+            musicAnalysis = musicA,
+            geminiUsedCount = geminiCount,
+            privacyNoteAr = privacyNote,
+            versionPreset = preset,
+            lutFilePath = currentSettings.customLutUriString
+        )
+        _currentPlan.value = built
+        _lastPlanJson.value = json
+        repo.saveLastPlanJson(json)
+        return built
+    }
+
+    private fun rebuildPlanIfAnalyzed() {
+        val currentAnalyses = _analyses.value
+        val currentClips = _clips.value
+        if (currentAnalyses.isEmpty() || currentClips.isEmpty()) return
+        val s = _settings.value
+        val (built, json) = CinemaDirectorPlanner.buildAndValidatePlan(
+            clips = currentClips,
+            analyses = currentAnalyses,
+            settings = s,
+            musicAnalysis = _musicAnalysis.value,
+            geminiUsedCount = currentAnalyses.count { it.analyzedBy.contains("gemini") },
+            privacyNoteAr = _currentPlan.value?.privacyNoteAr ?: "تحليل محلي داخل الهاتف.",
+            versionPreset = s.versionPreset,
+            lutFilePath = s.customLutUriString
+        )
+        _currentPlan.value = built
+        _lastPlanJson.value = json
+        repo.saveLastPlanJson(json)
     }
 
     fun cancelExport() {
         activeJob?.cancel()
         activeJob = null
         _pipelineState.value = PipelineState.Idle
-        _toastMessage.value = "تم إلغاء التصدير."
+        _toastMessage.value = "تم إلغاء العملية."
     }
 
-    fun createVideo(reuseCachedPlan: Boolean = false) {
-        val currentClips = _clips.value
-        if (currentClips.isEmpty()) {
-            _toastMessage.value = "يرجى اختيار فيديو واحد على الأقل أولًا."
-            return
-        }
-        val currentSettings = _settings.value
+    fun clearActiveProjectClips() {
         activeJob?.cancel()
-        activeJob = viewModelScope.launch {
-            try {
-                val plan: EditPlan = if (reuseCachedPlan && lastBuiltPlan != null && lastBuiltPlan!!.rawClipCount == currentClips.size) {
-                    lastBuiltPlan!!
-                } else {
-                    val apiKey = repo.getGeminiApiKey()
-                    val canCallGemini = currentSettings.allowGeminiAnalysis && apiKey.isNotBlank()
-                    val signatures = mutableListOf<Pair<Int, IntArray>>()
-                    val analyses = mutableListOf<com.cinemaai.app.model.ClipAnalysis>()
-                    var geminiCount = 0
-
-                    for ((idx, clip) in currentClips.withIndex()) {
-                        val pct = 5 + ((idx.toFloat() / currentClips.size) * 25f).toInt()
-                        _pipelineState.value = PipelineState.Running(
-                            stageLabelAr = if (canCallGemini) {
-                                "تحليل المقطع #${idx + 1} بـ Gemini + محرك الهاتف..."
-                            } else {
-                                "تحليل المقطع #${idx + 1} محليًا داخل الهاتف..."
-                            },
-                            progressPercent = pct,
-                            detailAr = clip.displayName
-                        )
-
-                        val analysis = withContext(Dispatchers.IO) {
-                            val frames = inspector.sampleFramesForAnalysis(
-                                Uri.parse(clip.uriString),
-                                clip.durationMs,
-                                count = 5,
-                                maxEdge = 320
-                            )
-                            try {
-                                val local = localAnalyzer.analyzeClip(clip, frames, currentSettings.pacing, signatures)
-                                if (canCallGemini) {
-                                    val enhanced = geminiClient.enhanceClipAnalysis(
-                                        apiKey = apiKey,
-                                        clip = clip,
-                                        local = local,
-                                        frames = frames,
-                                        totalClips = currentClips.size
-                                    )
-                                    if (enhanced != null) {
-                                        geminiCount++
-                                        enhanced
-                                    } else local
-                                } else local
-                            } finally {
-                                frames.forEach { it.bitmap.recycle() }
-                            }
-                        }
-                        analyses.add(analysis)
-                    }
-
-                    val privacyNote = when {
-                        !currentSettings.allowGeminiAnalysis ->
-                            "تم التحليل بالكامل محليًا داخل هاتفك (لم يُرسل أي إطار خارجيًا)."
-                        apiKey.isBlank() ->
-                            "لم يُدخل مفتاح Gemini — تم استخدام التحليل المحلي داخل الهاتف بنجاح."
-                        geminiCount == 0 ->
-                            "تعذّر الاتصال بـ Gemini — تم التحويل تلقائيًا للتحليل المحلي داخل الهاتف."
-                        else ->
-                            "تم تعزيز التحليل بـ Gemini ($geminiCount من ${currentClips.size} مقاطع) بإطارات صغيرة فقط."
-                    }
-
-                    _pipelineState.value = PipelineState.Running(
-                        stageLabelAr = "بناء خطة المونتاج والتحقق من التوقيتات...",
-                        progressPercent = 32
-                    )
-                    val (built, json) = EditPlanner.buildAndValidatePlan(
-                        clips = currentClips,
-                        analyses = analyses,
-                        settings = currentSettings,
-                        geminiUsedCount = geminiCount,
-                        privacyNoteAr = privacyNote
-                    )
-                    lastBuiltPlan = built
-                    _lastPlanJson.value = json
-                    repo.saveLastPlanJson(json)
-                    built
-                }
-
-                // Real hardware-accelerated Media3 Transformer export straight into Gallery!
-                val result = exporter.exportVideo(
-                    clips = currentClips,
-                    plan = plan,
-                    onProgress = { pct, msg ->
-                        val mapped = 34 + (pct * 0.66f).toInt().coerceAtMost(66)
-                        _pipelineState.value = PipelineState.Running(
-                            stageLabelAr = msg,
-                            progressPercent = mapped,
-                            detailAr = "${plan.targetWidth}×${plan.targetHeight} • حفظ في المعرض"
-                        )
-                    }
-                )
-                _pipelineState.value = PipelineState.Success(result)
-                _toastMessage.value = "تم حفظ الفيديو النهائي في معرض الهاتف (Movies/CinemaAI)!"
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                _pipelineState.value = PipelineState.Idle
-            } catch (e: Exception) {
-                _pipelineState.value = PipelineState.Error(
-                    messageAr = e.message ?: "حدث خطأ غير متوقع أثناء التصدير.",
-                    canRetryWithSavedPlan = lastBuiltPlan != null
-                )
-            }
-        }
+        val old = _clips.value
+        viewModelScope.launch(Dispatchers.IO) { old.forEach { inspector.cleanupThumbnail(it.thumbnailPath) } }
+        _clips.value = emptyList()
+        _analyses.value = emptyList()
+        _currentPlan.value = null
+        _lastPlanJson.value = ""
+        _lastExportResult.value = null
+        _pipelineState.value = PipelineState.Idle
+        repo.clearProject()
+        _projects.value = repo.listProjects()
     }
 
     private fun updateSettings(updated: ProjectSettings) {
         _settings.value = updated
         repo.saveSettings(updated)
+        _projects.value = repo.listProjects()
     }
 
     private fun commitClips(list: List<ClipItem>) {
         val reindexed = list.mapIndexed { idx, c -> c.copy(userOrder = idx + 1) }
         _clips.value = reindexed
         repo.saveClips(reindexed)
+        _projects.value = repo.listProjects()
     }
 
     companion object {
