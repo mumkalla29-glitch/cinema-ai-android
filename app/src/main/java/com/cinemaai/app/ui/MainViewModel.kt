@@ -760,16 +760,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             else -> "تم تعزيز التحليل بـ Gemini ($geminiCount/${currentClips.size}) باستخدام إطارات صغيرة فقط."
         }
 
-        val (built, json) = CinemaDirectorPlanner.buildAndValidatePlan(
-            clips = currentClips,
-            analyses = analysesList,
-            settings = currentSettings,
-            musicAnalysis = musicA,
-            geminiUsedCount = geminiCount,
-            privacyNoteAr = privacyNote,
-            versionPreset = preset,
-            lutFilePath = currentSettings.customLutUriString
-        )
+        val (built, json) = if (currentSettings.enableHollywoodEngine) {
+            HollywoodAiDirectorEngine.directAndValidate(
+                clips = currentClips,
+                analyses = analysesList,
+                settings = currentSettings,
+                musicAnalysis = musicA,
+                geminiUsedCount = geminiCount,
+                privacyNoteAr = privacyNote,
+                versionPreset = preset,
+                lutFilePath = currentSettings.customLutUriString
+            )
+        } else {
+            CinemaDirectorPlanner.buildAndValidatePlan(
+                clips = currentClips,
+                analyses = analysesList,
+                settings = currentSettings,
+                musicAnalysis = musicA,
+                geminiUsedCount = geminiCount,
+                privacyNoteAr = privacyNote,
+                versionPreset = preset,
+                lutFilePath = currentSettings.customLutUriString
+            )
+        }
         _currentPlan.value = built
         _lastPlanJson.value = json
         repo.saveLastPlanJson(json)
@@ -781,19 +794,175 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val currentClips = _clips.value
         if (currentAnalyses.isEmpty() || currentClips.isEmpty()) return
         val s = _settings.value
-        val (built, json) = CinemaDirectorPlanner.buildAndValidatePlan(
-            clips = currentClips,
-            analyses = currentAnalyses,
-            settings = s,
-            musicAnalysis = _musicAnalysis.value,
-            geminiUsedCount = currentAnalyses.count { it.analyzedBy.contains("gemini") },
-            privacyNoteAr = _currentPlan.value?.privacyNoteAr ?: "تحليل محلي داخل الهاتف.",
-            versionPreset = s.versionPreset,
-            lutFilePath = s.customLutUriString
-        )
+        val (built, json) = if (s.enableHollywoodEngine) {
+            HollywoodAiDirectorEngine.directAndValidate(
+                clips = currentClips,
+                analyses = currentAnalyses,
+                settings = s,
+                musicAnalysis = _musicAnalysis.value,
+                geminiUsedCount = currentAnalyses.count { it.analyzedBy.contains("gemini") },
+                privacyNoteAr = _currentPlan.value?.privacyNoteAr ?: "تحليل محلي داخل الهاتف.",
+                versionPreset = s.versionPreset,
+                lutFilePath = s.customLutUriString
+            )
+        } else {
+            CinemaDirectorPlanner.buildAndValidatePlan(
+                clips = currentClips,
+                analyses = currentAnalyses,
+                settings = s,
+                musicAnalysis = _musicAnalysis.value,
+                geminiUsedCount = currentAnalyses.count { it.analyzedBy.contains("gemini") },
+                privacyNoteAr = _currentPlan.value?.privacyNoteAr ?: "تحليل محلي داخل الهاتف.",
+                versionPreset = s.versionPreset,
+                lutFilePath = s.customLutUriString
+            )
+        }
         _currentPlan.value = built
         _lastPlanJson.value = json
         repo.saveLastPlanJson(json)
+    }
+
+    // ---- Hollywood AI Director Engine v4.0 Controls ----
+    fun setHollywoodEngineEnabled(enabled: Boolean) {
+        updateSettings(_settings.value.copy(enableHollywoodEngine = enabled))
+        rebuildPlanIfAnalyzed()
+    }
+
+    fun applyGlobalTemplate(template: GlobalFilmTemplate) {
+        val music = BuiltinMusicTrack.fromId(template.musicId)
+        updateSettings(
+            _settings.value.copy(
+                enableHollywoodEngine = true,
+                globalTemplateId = template.id,
+                preferredVisionId = template.vision.id,
+                style = CinematicStyle.fromId(template.styleId),
+                musicTrack = music,
+                pacing = template.pacing,
+                enableCinemaBars = template.bars,
+                surpriseSeed = 0
+            )
+        )
+        analyzeSelectedMusicInBackground(music, null)
+        rebuildPlanIfAnalyzed()
+        _toastMessage.value = "تم تفعيل فلسفة «${template.labelAr}»."
+    }
+
+    fun selectCreativeVision(vision: CreativeVisionType) {
+        val music = BuiltinMusicTrack.fromId(vision.musicId)
+        updateSettings(
+            _settings.value.copy(
+                enableHollywoodEngine = true,
+                preferredVisionId = vision.id,
+                style = CinematicStyle.fromId(vision.styleId),
+                musicTrack = music,
+                pacing = EditPacing.entries.firstOrNull { it.id == vision.pacingId } ?: EditPacing.BALANCED,
+                enableCinemaBars = vision.bars,
+                surpriseSeed = 0
+            )
+        )
+        analyzeSelectedMusicInBackground(music, null)
+        rebuildPlanIfAnalyzed()
+        _toastMessage.value = "تم اختيار «${vision.labelAr}»."
+    }
+
+    fun setTrailerDuration(choice: TrailerDurationChoice) {
+        updateSettings(_settings.value.copy(enableHollywoodEngine = true, trailerDuration = choice))
+        rebuildPlanIfAnalyzed()
+        if (choice != TrailerDurationChoice.OFF) _toastMessage.value = "وضع التريلر السينمائي: ${choice.labelAr}"
+    }
+
+    fun setQualityTier(tier: HollywoodQualityTier) {
+        updateSettings(_settings.value.copy(qualityTier = tier))
+        rebuildPlanIfAnalyzed()
+    }
+
+    fun setCreativeScript(script: String) {
+        updateSettings(_settings.value.copy(creativeScriptAr = script))
+    }
+
+    fun applyCreativeScript() {
+        if (_clips.value.isEmpty()) {
+            _toastMessage.value = "أضف مقاطع فيديو أولًا لمطابقة الوصف."
+            return
+        }
+        rebuildPlanIfAnalyzed()
+        if (_analyses.value.isEmpty()) analyzeAndPlanOnly()
+        else _toastMessage.value = "تمت مطابقة الوصف الإبداعي مع اللقطات المتاحة."
+    }
+
+    fun updateShaderFx(fx: AdvancedShaderFxConfig) {
+        updateSettings(_settings.value.copy(shaderFx = fx))
+        rebuildPlanIfAnalyzed()
+    }
+
+    fun surpriseMe() {
+        val nextSeed = _settings.value.surpriseSeed + 1
+        val allVisions = CreativeVisionType.entries
+        val vision = allVisions[nextSeed % allVisions.size]
+        val music = BuiltinMusicTrack.fromId(vision.musicId)
+        updateSettings(
+            _settings.value.copy(
+                enableHollywoodEngine = true,
+                surpriseSeed = nextSeed,
+                preferredVisionId = vision.id,
+                style = CinematicStyle.fromId(vision.styleId),
+                musicTrack = music,
+                pacing = EditPacing.entries.firstOrNull { it.id == vision.pacingId } ?: EditPacing.BALANCED,
+                enableCinemaBars = vision.bars
+            )
+        )
+        analyzeSelectedMusicInBackground(music, null)
+        rebuildPlanIfAnalyzed()
+        _toastMessage.value = "فاجأك المخرج برؤية «${vision.labelAr}»!"
+    }
+
+    fun saveCurrentAsDna(category: DnaCategory) {
+        val s = _settings.value
+        val existingCount = _dnaProfiles.value.firstOrNull { it.category == category }?.savedCount ?: 0
+        val dna = CinematicDnaProfile(
+            category = category,
+            templateId = s.globalTemplateId ?: GlobalFilmTemplate.HOLLYWOOD_EPIC.id,
+            visionId = s.preferredVisionId ?: CreativeVisionType.EPIC.id,
+            styleId = s.style.id,
+            musicId = s.musicTrack.id,
+            pacingId = s.pacing.id,
+            zoomIntensity = s.zoomIntensity,
+            transitionIntensity = s.transitionIntensity.id,
+            cinemaBars = s.enableCinemaBars,
+            halation = s.shaderFx.halationAmount,
+            bloom = s.shaderFx.bloomAmount,
+            savedCount = existingCount + 1
+        )
+        repo.saveDnaProfile(dna)
+        _dnaProfiles.value = repo.loadAllDnaProfiles()
+        _toastMessage.value = "تم حفظ «${category.labelAr}»!"
+    }
+
+    fun applyDnaProfile(dna: CinematicDnaProfile) {
+        val music = BuiltinMusicTrack.fromId(dna.musicId)
+        updateSettings(
+            _settings.value.copy(
+                enableHollywoodEngine = true,
+                globalTemplateId = dna.templateId,
+                preferredVisionId = dna.visionId,
+                style = CinematicStyle.fromId(dna.styleId),
+                musicTrack = music,
+                pacing = EditPacing.entries.firstOrNull { it.id == dna.pacingId } ?: EditPacing.BALANCED,
+                zoomIntensity = dna.zoomIntensity,
+                transitionIntensity = TransitionIntensity.fromId(dna.transitionIntensity),
+                enableCinemaBars = dna.cinemaBars,
+                shaderFx = _settings.value.shaderFx.copy(halationAmount = dna.halation, bloomAmount = dna.bloom)
+            )
+        )
+        analyzeSelectedMusicInBackground(music, null)
+        rebuildPlanIfAnalyzed()
+        _toastMessage.value = "تم تطبيق «${dna.category.labelAr}»!"
+    }
+
+    fun deleteDnaProfile(category: DnaCategory) {
+        repo.deleteDnaProfile(category)
+        _dnaProfiles.value = repo.loadAllDnaProfiles()
+        _toastMessage.value = "تم حذف البصمة."
     }
 
     fun cancelExport() {

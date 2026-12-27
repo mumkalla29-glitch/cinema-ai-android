@@ -28,7 +28,8 @@ class AudioEnhancerProcessor(
     private val fadeOutMs: Long = 0L,
     private val enableWindHighPass: Boolean = false,
     private val enableSpeechEnhance: Boolean = false,
-    private val enableSoftLimiter: Boolean = true
+    private val enableSoftLimiter: Boolean = true,
+    private val gainEnvelopePoints: List<Float> = emptyList() // optional 0..1.25 emotional arc swell
 ) : BaseAudioProcessor() {
 
     private var sampleRate = 48000
@@ -68,6 +69,15 @@ class AudioEnhancerProcessor(
         for (f in 0 until frameCount) {
             val frameIdx = processedFrames + f
             var env = baseGain
+            if (gainEnvelopePoints.size >= 2 && totalFrames > 0L) {
+                val ratio = (frameIdx.toFloat() / totalFrames.toFloat()).coerceIn(0f, 1f)
+                val pos = ratio * (gainEnvelopePoints.size - 1)
+                val i0 = pos.toInt().coerceIn(0, gainEnvelopePoints.lastIndex)
+                val i1 = (i0 + 1).coerceAtMost(gainEnvelopePoints.lastIndex)
+                val frac = pos - i0
+                val arcMul = gainEnvelopePoints[i0] + (gainEnvelopePoints[i1] - gainEnvelopePoints[i0]) * frac
+                env *= arcMul.coerceIn(0f, 1.25f)
+            }
             if (fadeInFrames > 0L && frameIdx < fadeInFrames) {
                 env *= (frameIdx.toFloat() / fadeInFrames.toFloat()).coerceIn(0f, 1f)
             }

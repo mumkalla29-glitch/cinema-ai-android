@@ -154,7 +154,14 @@ class Media3ExportEngine(private val context: Context) {
                     customLutAtlas = lutBitmap,
                     overlayBitmap = shotOverlay,
                     overlayDurationUs = (plan.titleOverlay.introDurationSec * 1_000_000L).toLong().coerceAtLeast(1_500_000L),
-                    overlayPersistentWatermark = isWmOnly
+                    overlayPersistentWatermark = isWmOnly,
+                    saturationTrim = decision.saturationTrim,
+                    contrastTrim = decision.contrastTrim,
+                    halationAmount = if (plan.enableFilmLook) plan.shaderFx.halationAmount else 0f,
+                    bloomAmount = if (plan.enableFilmLook) plan.shaderFx.bloomAmount else 0f,
+                    lensFlareAmount = if (plan.enableFilmLook && decision.isHeroShot) plan.shaderFx.lensFlareAmount else 0f,
+                    dofSoftness = if (plan.enableFilmLook) plan.shaderFx.dofSoftness else 0f,
+                    selectiveColorBoost = if (plan.enableColorGrading) plan.shaderFx.selectiveColorBoost else 0f
                 )
             )
 
@@ -186,8 +193,9 @@ class Media3ExportEngine(private val context: Context) {
 
         val sequences = mutableListOf(EditedMediaItemSequence(videoItems))
 
-        // Independent Music Track (properly trimmed/looped with fade-in/out & soft limiter)
+        // Independent Music Track (properly trimmed/looped with Emotional Arc swell envelope & soft limiter)
         if (hasMusic && musicUri != null) {
+            val musicEnvelope = plan.clips.map { it.musicSegmentGain }.ifEmpty { listOf(1f, 1f) }
             val musicGain = if (plan.keepOriginalAudio && plan.enableAudioDucking) {
                 plan.musicVolume.coerceIn(0.05f, 1f) * 0.85f
             } else {
@@ -209,7 +217,8 @@ class Media3ExportEngine(private val context: Context) {
                     totalDurationMs = totalMs,
                     fadeInMs = 550L,
                     fadeOutMs = 1400L,
-                    enableSoftLimiter = true
+                    enableSoftLimiter = true,
+                    gainEnvelopePoints = musicEnvelope
                 )
                 sequences.add(
                     EditedMediaItemSequence(
@@ -239,7 +248,8 @@ class Media3ExportEngine(private val context: Context) {
                         totalDurationMs = segMs,
                         fadeInMs = if (i == 0) 550L else 60L,
                         fadeOutMs = if (i == loopCount - 1) 1400L else 60L,
-                        enableSoftLimiter = true
+                        enableSoftLimiter = true,
+                        gainEnvelopePoints = musicEnvelope
                     )
                     EditedMediaItem.Builder(segItem)
                         .setRemoveVideo(true)

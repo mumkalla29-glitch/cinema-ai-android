@@ -401,6 +401,57 @@ class ProjectRepository(context: Context) {
         prefs.edit().remove(KEY_USER_STYLE_PROFILE).apply()
     }
 
+    // ---- Section 18: Multi-Slot Cinematic DNA Profiles ----
+    fun saveDnaProfile(dna: CinematicDnaProfile) {
+        val raw = prefs.getString(KEY_CINEMATIC_DNA, "{}") ?: "{}"
+        val root = runCatching { JSONObject(raw) }.getOrDefault(JSONObject())
+        root.put(dna.category.id, JSONObject().apply {
+            put("templateId", dna.templateId)
+            put("visionId", dna.visionId)
+            put("styleId", dna.styleId)
+            put("musicId", dna.musicId)
+            put("pacingId", dna.pacingId)
+            put("zoomIntensity", dna.zoomIntensity.toDouble())
+            put("transitionIntensity", dna.transitionIntensity)
+            put("cinemaBars", dna.cinemaBars)
+            put("halation", dna.halation.toDouble())
+            put("bloom", dna.bloom.toDouble())
+            put("savedCount", dna.savedCount)
+        })
+        prefs.edit().putString(KEY_CINEMATIC_DNA, root.toString()).apply()
+    }
+
+    fun loadAllDnaProfiles(): List<CinematicDnaProfile> {
+        val raw = prefs.getString(KEY_CINEMATIC_DNA, null) ?: return emptyList()
+        return runCatching {
+            val root = JSONObject(raw)
+            DnaCategory.entries.mapNotNull { cat ->
+                val o = root.optJSONObject(cat.id) ?: return@mapNotNull null
+                CinematicDnaProfile(
+                    category = cat,
+                    templateId = o.optString("templateId", GlobalFilmTemplate.HOLLYWOOD_EPIC.id),
+                    visionId = o.optString("visionId", CreativeVisionType.EPIC.id),
+                    styleId = o.optString("styleId", "cinematic_warm"),
+                    musicId = o.optString("musicId", "epic_horizon"),
+                    pacingId = o.optString("pacingId", "balanced"),
+                    zoomIntensity = o.optDouble("zoomIntensity", 0.45).toFloat(),
+                    transitionIntensity = o.optString("transitionIntensity", "auto"),
+                    cinemaBars = o.optBoolean("cinemaBars", false),
+                    halation = o.optDouble("halation", 0.18).toFloat(),
+                    bloom = o.optDouble("bloom", 0.14).toFloat(),
+                    savedCount = o.optInt("savedCount", 1)
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun deleteDnaProfile(category: DnaCategory) {
+        val raw = prefs.getString(KEY_CINEMATIC_DNA, "{}") ?: "{}"
+        val root = runCatching { JSONObject(raw) }.getOrDefault(JSONObject())
+        root.remove(category.id)
+        prefs.edit().putString(KEY_CINEMATIC_DNA, root.toString()).apply()
+    }
+
     fun clearProject() {
         val pid = getActiveProjectId()
         prefs.edit()
@@ -421,5 +472,6 @@ class ProjectRepository(context: Context) {
         private const val KEY_ANALYSES = "analyses_json"
         private const val KEY_FAVORITES = "favorite_music_ids"
         private const val KEY_USER_STYLE_PROFILE = "user_style_profile_json"
+        private const val KEY_CINEMATIC_DNA = "cinematic_dna_profiles_json"
     }
 }

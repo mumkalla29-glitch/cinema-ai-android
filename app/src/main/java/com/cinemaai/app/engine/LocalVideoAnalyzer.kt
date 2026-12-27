@@ -39,7 +39,10 @@ class LocalVideoAnalyzer {
         val faceCount: Int,
         val faceCenterX: Float,
         val faceCenterY: Float,
-        val signature: IntArray
+        val signature: IntArray,
+        val lumaStd: Float,
+        val colorHist: FloatArray,
+        val detailRatio: Float
     )
 
     fun analyzeClip(
@@ -458,6 +461,9 @@ class LocalVideoAnalyzer {
         var foliageCount = 0
         var centerEdgeSum = 0.0
         var count = 0
+        var lumaSqSum = 0.0
+        val hist = FloatArray(12)
+        var detailCount = 0
 
         val stepX = (w / 24).coerceAtLeast(1)
         val stepY = (h / 24).coerceAtLeast(1)
@@ -476,8 +482,13 @@ class LocalVideoAnalyzer {
                 val sat = if (maxC > 1f) ((maxC - minC) / maxC) * 100f else 0f
 
                 lumaSum += luma
+                lumaSqSum += luma * luma
                 satSum += sat
                 warmSum += (r - b)
+
+                hist[(r / 64).coerceIn(0, 3)] += 1f
+                hist[4 + (g / 64).coerceIn(0, 3)] += 1f
+                hist[8 + (b / 64).coerceIn(0, 3)] += 1f
 
                 if (luma >= 242) highClip++
                 if (luma <= 18) shadowCrush++
@@ -498,7 +509,10 @@ class LocalVideoAnalyzer {
                     val nl = 0.299 * Color.red(np) + 0.587 * Color.green(np) + 0.114 * Color.blue(np)
                     val edge = abs(nl - luma)
                     sharpSum += edge
-                    if (x > w * 0.2 && x < w * 0.8 && y > h * 0.15 && y < h * 0.85) centerEdgeSum += edge
+                    if (x > w * 0.2 && x < w * 0.8 && y > h * 0.15 && y < h * 0.85) {
+                        centerEdgeSum += edge
+                        if (edge >= 16.0) detailCount++
+                    }
                     if (edge < 8.0) noiseSum += edge
                 }
                 count++
@@ -562,9 +576,12 @@ class LocalVideoAnalyzer {
         if (small !== bmp) small.recycle()
 
         val div = count.coerceAtLeast(1)
+        val meanL = lumaSum / div
+        val variance = (lumaSqSum / div - meanL * meanL).coerceAtLeast(1.0)
+        val normHist = FloatArray(12) { i -> hist[i] / (div * 3f).coerceAtLeast(1f) }
         return FrameStats(
             timestampMs = frame.timestampMs,
-            avgLuma = (lumaSum / div).toFloat(),
+            avgLuma = meanL.toFloat(),
             avgSat = (satSum / div).toFloat(),
             warmBias = (warmSum / div).toFloat(),
             sharpness = (sharpSum / div).toFloat(),
@@ -578,7 +595,10 @@ class LocalVideoAnalyzer {
             faceCount = faceCount,
             faceCenterX = faceX,
             faceCenterY = faceY,
-            signature = sig
+            signature = sig,
+            lumaStd = kotlin.math.sqrt(variance).toFloat(),
+            colorHist = normHist,
+            detailRatio = (detailCount.toFloat() / (div * 0.42f).coerceAtLeast(1f)).coerceIn(0f, 1f)
         )
     }
 

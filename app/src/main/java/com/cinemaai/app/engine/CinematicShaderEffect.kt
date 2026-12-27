@@ -53,7 +53,15 @@ class CinematicShaderEffect(
     private val customLutAtlas: Bitmap? = null,
     private val overlayBitmap: Bitmap? = null,
     private val overlayDurationUs: Long = 3_000_000L,
-    private val overlayPersistentWatermark: Boolean = false
+    private val overlayPersistentWatermark: Boolean = false,
+    // v4.0 Hollywood shot-matching & controllable optical FX
+    private val saturationTrim: Float = 0f,
+    private val contrastTrim: Float = 0f,
+    private val halationAmount: Float = 0f,
+    private val bloomAmount: Float = 0f,
+    private val lensFlareAmount: Float = 0f,
+    private val dofSoftness: Float = 0f,
+    private val selectiveColorBoost: Float = 0f
 ) : GlEffect {
 
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
@@ -82,6 +90,13 @@ class CinematicShaderEffect(
             overlayBitmap = overlayBitmap,
             overlayDurationUs = overlayDurationUs,
             overlayPersistentWatermark = overlayPersistentWatermark,
+            saturationTrim = saturationTrim.coerceIn(-0.22f, 0.22f),
+            contrastTrim = contrastTrim.coerceIn(-0.18f, 0.18f),
+            halationAmount = halationAmount.coerceIn(0f, 0.5f),
+            bloomAmount = bloomAmount.coerceIn(0f, 0.5f),
+            lensFlareAmount = lensFlareAmount.coerceIn(0f, 0.45f),
+            dofSoftness = dofSoftness.coerceIn(0f, 0.5f),
+            selectiveColorBoost = selectiveColorBoost.coerceIn(0f, 0.5f),
             useHdr = useHdr
         )
     }
@@ -115,6 +130,13 @@ private class CinematicShaderProgramV3(
     private val overlayBitmap: Bitmap?,
     private val overlayDurationUs: Long,
     private val overlayPersistentWatermark: Boolean,
+    private val saturationTrim: Float,
+    private val contrastTrim: Float,
+    private val halationAmount: Float,
+    private val bloomAmount: Float,
+    private val lensFlareAmount: Float,
+    private val dofSoftness: Float,
+    private val selectiveColorBoost: Float,
     useHdr: Boolean
 ) : BaseGlShaderProgram(useHdr, 1) {
 
@@ -428,6 +450,11 @@ private class CinematicShaderProgramV3(
             uniform float uSharpen;
             uniform float uVignette;
             uniform float uGrain;
+            uniform float uHalation;
+            uniform float uBloom;
+            uniform float uLensFlare;
+            uniform float uDof;
+            uniform float uSelectiveColor;
             uniform float uFade;
             uniform float uFlash;
             uniform float uWhipBlur;
@@ -516,6 +543,49 @@ private class CinematicShaderProgramV3(
                         col = mix(col, mix(origCol, col, 0.55), clamp(skinMask, 0.0, 0.75));
                     }
                     col = mix(origCol, col, uLutStrength);
+                }
+
+                // Optional subtle Depth-of-Field edge softness (keeps focus subject sharp!)
+                if (uDof > 0.02) {
+                    float fd = smoothstep(0.28, 0.78, length(vTexSamplingCoord - uFocus));
+                    vec2 blurOff = uTexel * (2.6 * uDof * fd);
+                    vec3 dofCol = (
+                        texture2D(uTexSampler, clamp(uv + vec2(blurOff.x, 0.0), 0.001, 0.999)).rgb +
+                        texture2D(uTexSampler, clamp(uv - vec2(blurOff.x, 0.0), 0.001, 0.999)).rgb +
+                        texture2D(uTexSampler, clamp(uv + vec2(0.0, blurOff.y), 0.001, 0.999)).rgb +
+                        texture2D(uTexSampler, clamp(uv - vec2(0.0, blurOff.y), 0.001, 0.999)).rgb
+                    ) * 0.25;
+                    col = mix(col, dofCol, fd * uDof * 0.65);
+                }
+
+                // Optional subtle Halation (warm film red-amber glow on bright edges) & Bloom
+                if (uHalation > 0.02 || uBloom > 0.02) {
+                    float bl = dot(col, vec3(0.2126, 0.7152, 0.0722));
+                    float mask = smoothstep(0.68, 0.98, bl);
+                    if (mask > 0.01) {
+                        vec3 near = (
+                            texture2D(uTexSampler, clamp(uv + vec2(uTexel.x * 5.0, 0.0), 0.001, 0.999)).rgb +
+                            texture2D(uTexSampler, clamp(uv - vec2(uTexel.x * 5.0, 0.0), 0.001, 0.999)).rgb
+                        ) * 0.5;
+                        col += vec3(1.0, 0.42, 0.16) * max(0.0, dot(near, vec3(0.3, 0.5, 0.2)) - 0.65) * uHalation * 0.42;
+                        col += near * mask * uBloom * 0.26;
+                    }
+                }
+
+                // Optional subtle horizontal anamorphic lens flare streak on peak highlights
+                if (uLensFlare > 0.02) {
+                    float fy = abs(vTexSamplingCoord.y - 0.36);
+                    float streak = exp(-fy * 18.0) * smoothstep(0.55, 1.0, dot(origCol, vec3(0.33)));
+                    col += vec3(0.55, 0.76, 1.0) * streak * uLensFlare * 0.30;
+                }
+
+                // Optional subtle selective color accent (boosts rich non-skin tones lightly)
+                if (uSelectiveColor > 0.02 && uMono < 0.5) {
+                    float l2 = dot(col, vec3(0.2126, 0.7152, 0.0722));
+                    float cDiff = max(max(col.r, col.g), col.b) - min(min(col.r, col.g), col.b);
+                    if (cDiff > 0.18) {
+                        col = mix(vec3(l2), col, 1.0 + uSelectiveColor * 0.22);
+                    }
                 }
 
                 // Smooth radial cinema vignette

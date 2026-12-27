@@ -43,6 +43,7 @@ fun CinemaStudioScreen(vm: MainViewModel) {
     val isSearchingMusic by vm.isSearchingMusic.collectAsState()
     val favorites by vm.favorites.collectAsState()
     val userStyle by vm.userStyleProfile.collectAsState()
+    val dnaProfiles by vm.dnaProfiles.collectAsState()
     val hasGeminiKey by vm.hasSavedGeminiKey.collectAsState()
     val hasJamendoKey by vm.hasJamendoKey.collectAsState()
     val hasFreesoundKey by vm.hasFreesoundKey.collectAsState()
@@ -145,7 +146,7 @@ fun CinemaStudioScreen(vm: MainViewModel) {
         bottomBar = {
             Column(modifier = Modifier.background(Color(0xF00C0F14))) {
                 // Primary full-width launch button on Project & Director tabs for one-tap production
-                if ((activeTab == StudioTab.PROJECT || activeTab == StudioTab.DIRECTOR) && clips.isNotEmpty() && pipelineState !is PipelineState.Running) {
+                if ((activeTab == StudioTab.PROJECT || activeTab == StudioTab.DIRECTOR || activeTab == StudioTab.HOLLYWOOD) && clips.isNotEmpty() && pipelineState !is PipelineState.Running) {
                     Button(
                         onClick = { vm.createVideo(false) },
                         modifier = Modifier
@@ -168,6 +169,7 @@ fun CinemaStudioScreen(vm: MainViewModel) {
                         val icon = when (tab) {
                             StudioTab.PROJECT -> Icons.Rounded.VideoLibrary
                             StudioTab.DIRECTOR -> Icons.Rounded.AutoAwesome
+                            StudioTab.HOLLYWOOD -> Icons.Rounded.Stars
                             StudioTab.COLOR_AUDIO -> Icons.Rounded.Palette
                             StudioTab.TIMELINE -> Icons.Rounded.ViewTimeline
                             StudioTab.EXPORT -> Icons.Rounded.DownloadDone
@@ -214,6 +216,12 @@ fun CinemaStudioScreen(vm: MainViewModel) {
                     analyses = analyses,
                     plan = currentPlan,
                     commandHistory = commandHistory
+                )
+                StudioTab.HOLLYWOOD -> HollywoodStudioTab(
+                    vm = vm,
+                    settings = settings,
+                    plan = currentPlan,
+                    dnaProfiles = dnaProfiles
                 )
                 StudioTab.COLOR_AUDIO -> ColorAndAudioStudioTab(
                     vm = vm,

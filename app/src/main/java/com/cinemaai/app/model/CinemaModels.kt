@@ -6,6 +6,7 @@ package com.cinemaai.app.model
 enum class StudioTab(val id: String, val labelAr: String) {
     PROJECT("project", "المشروع"),
     DIRECTOR("director", "المخرج"),
+    HOLLYWOOD("hollywood", "هوليوود"),
     COLOR_AUDIO("color_audio", "الألوان والصوت"),
     TIMELINE("timeline", "التايم لاين"),
     EXPORT("export", "التصدير")
@@ -488,7 +489,13 @@ data class ClipAnalysis(
     val highlightWindows: List<HighlightWindow> = emptyList(),
     val inferredModeId: String = "auto_director",
     val recommendedTransitionId: String = "hard_cut",
-    val whiteBalanceTemp: Float = 0f // -0.25..+0.25 correction
+    val whiteBalanceTemp: Float = 0f, // -0.25..+0.25 correction
+    // v4.0 deep matching & temporal understanding fields
+    val colorHistogram: List<Float> = emptyList(), // normalized 12-bin RGB distribution
+    val avgContrast: Float = 1.0f,
+    val deadHeadMs: Long = 0L,
+    val deadTailMs: Long = 0L,
+    val hasVisualDetail: Boolean = false
 )
 
 data class MusicAnalysis(
@@ -553,7 +560,18 @@ data class ClipEditDecision(
     val beatSynced: Boolean = false,
     val lutStrength: Float = 0.85f,
     val thumbnailPath: String? = null,
-    val userLockedTrim: Boolean = false
+    val userLockedTrim: Boolean = false,
+    // v4.0 Hollywood shot-matching & editing rule justification fields
+    val saturationTrim: Float = 0f,
+    val contrastTrim: Float = 0f,
+    val isHeroShot: Boolean = false,
+    val zoomJustified: Boolean = false,
+    val zoomReasonAr: String = "ثابتة — لا حاجة لحركة مصطنعة",
+    val editingRule: String = "visual_continuity",
+    val audioBridgeAr: String = "",
+    val transitionReasonAr: String = "قطع مباشر أنظف سينمائيًا",
+    val emotionalBeatAr: String = "تصاعد",
+    val musicSegmentGain: Float = 1.0f
 ) {
     val effectiveDurationMs: Long
         get() = ((trimEndMs - trimStartMs) / speed.coerceAtLeast(0.45f)).toLong().coerceAtLeast(450L)
@@ -670,11 +688,29 @@ data class EditPlan(
     val enableDenoise: Boolean = false,
     val enableSharpen: Boolean = true,
     val qualityReport: QualityCheckReport? = null,
-    val excludedClips: List<Pair<Int, String>> = emptyList() // (userOrder, reasonAr)
+    val excludedClips: List<Pair<Int, String>> = emptyList(), // (userOrder, reasonAr)
+    // v4.0 Hollywood AI Director Engine
+    val shaderFx: AdvancedShaderFxConfig = AdvancedShaderFxConfig(),
+    val hollywoodReport: HollywoodProductionReport? = null,
+    val comparisonReport: EngineComparisonReport? = null
 ) {
     val totalDurationMs: Long
         get() = clips.sumOf { it.effectiveDurationMs }
 }
+
+data class ComparisonMetricRow(
+    val labelAr: String,
+    val v3BaselineValue: String,
+    val v4DirectorValue: String,
+    val improved: Boolean
+)
+
+data class EngineComparisonReport(
+    val summaryAr: String,
+    val rows: List<ComparisonMetricRow>,
+    val overallScoreV3: Int,
+    val overallScoreV4: Int
+)
 
 data class ProjectSettings(
     val productionMode: ProductionMode = ProductionMode.AUTO_DIRECTOR,
@@ -718,7 +754,16 @@ data class ProjectSettings(
     val customPromptAr: String = "",
     val versionPreset: ExportVersionPreset = ExportVersionPreset.MAIN_DIRECTOR,
     val titleOverlay: TitleOverlayConfig = TitleOverlayConfig(),
-    val referenceProfile: ReferenceVideoProfile? = null
+    val referenceProfile: ReferenceVideoProfile? = null,
+    // v4.0 Hollywood Director preferences
+    val enableHollywoodEngine: Boolean = true,
+    val globalTemplateId: String? = null,
+    val preferredVisionId: String? = null,
+    val trailerDuration: TrailerDurationChoice = TrailerDurationChoice.OFF,
+    val qualityTier: HollywoodQualityTier = HollywoodQualityTier.PRO,
+    val creativeScriptAr: String = "",
+    val shaderFx: AdvancedShaderFxConfig = AdvancedShaderFxConfig(),
+    val surpriseSeed: Int = 0
 )
 
 data class ProjectMeta(
