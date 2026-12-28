@@ -35,19 +35,23 @@ jobs:
         with:
           gradle-version: '8.8'
 
-      - name: Configure Optional Persistent Keystore
+      - name: Configure Persistent Android Keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -n "${KEYSTORE_BASE64}" ]; then
-            echo "${KEYSTORE_BASE64}" | base64 -d > "${RUNNER_TEMP}/cinema-ai-release.jks"
-            echo "CINEMA_KEYSTORE_PATH=${RUNNER_TEMP}/cinema-ai-release.jks" >> "${GITHUB_ENV}"
-            echo "Persistent keystore configured ✓"
-          else
-            echo "No persistent keystore secret configured — falling back to runner debug keystore."
+          if [ -z "${KEYSTORE_BASE64}" ] || [ -z "${KEYSTORE_PASSWORD}" ] || [ -z "${KEY_ALIAS}" ] || [ -z "${KEY_PASSWORD}" ]; then
+            echo "::error::Missing required persistent keystore secrets (KEYSTORE_BASE64 / KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD)!"
+            exit 1
           fi
+          echo "${KEYSTORE_BASE64}" | base64 -d > "${RUNNER_TEMP}/cinema-ai-release.jks"
+          chmod 600 "${RUNNER_TEMP}/cinema-ai-release.jks"
+          echo "CINEMA_KEYSTORE_PATH=${RUNNER_TEMP}/cinema-ai-release.jks" >> "${GITHUB_ENV}"
+          echo "Persistent keystore decoded and ready ✓"
 
-      - name: Build Debug APK
+      - name: Build Signed APK
         env:
           CINEMA_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           CINEMA_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -56,16 +60,35 @@ jobs:
           gradle assembleDebug --no-daemon --stacktrace
           cp app/build/outputs/apk/debug/app-debug.apk CINEMA-AI-v9.0.0.apk
 
+      - name: Verify APK Permanent Signing Certificate
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
+          APKSIGNER="$(find "${SDK_DIR}/build-tools" -name apksigner | sort -V | tail -n 1)"
+          echo "Using apksigner: ${APKSIGNER}"
+          CERT_OUT="$("${APKSIGNER}" verify --print-certs CINEMA-AI-v9.0.0.apk)"
+          echo "${CERT_OUT}"
+          EXPECTED_SHA256="983eb2676c5ea023fa2f7e234223668c5ee85cf48449e29bff81f4a2e2f1156a"
+          ACTUAL_SHA256="$(echo "${CERT_OUT}" | grep -i "certificate SHA-256 digest:" | awk '{print tolower($NF)}' | head -n 1)"
+          echo "Expected SHA-256: ${EXPECTED_SHA256}"
+          echo "Actual   SHA-256: ${ACTUAL_SHA256}"
+          if [ "${ACTUAL_SHA256}" != "${EXPECTED_SHA256}" ]; then
+            echo "::error::APK signing certificate mismatch! Expected ${EXPECTED_SHA256}, got ${ACTUAL_SHA256}"
+            exit 1
+          fi
+          echo "VERIFIED: APK is signed with the permanent CINEMA AI Keystore ✓"
+
       - name: Publish Direct APK Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          RELEASE_NOTES="إصدار V9.0.0 موقّع بمفتاح Android Keystore الدائم (RSA-4096، صالح حتى 2054، بصمة الشهادة SHA-256: 98:3E:B2:67:6C:5E:A0:23:FA:2F:7E:23:42:23:66:8C:5E:E8:5C:F4:84:49:E2:9B:FF:81:F4:A2:E2:F1:15:6A) بحيث تتثبّت جميع التحديثات القادمة (V10، V11...) مباشرةً فوقه دون حذف التطبيق أو فقدان البيانات. يتضمن جميع إصلاحات V9 الجذرية للصوت والتلوين و3D LUT وسجل تدقيق التنفيذ."
           if gh release view v9.0.0 >/dev/null 2>&1; then
             gh release upload v9.0.0 CINEMA-AI-v9.0.0.apk --clobber
+            gh release edit v9.0.0 --title "CINEMA AI Studio v9.0.0 — Permanently Signed (Keystore + V9 Fixes)" --notes "${RELEASE_NOTES}"
           else
             gh release create v9.0.0 CINEMA-AI-v9.0.0.apk \
-              --title "CINEMA AI Studio v9.0.0 — Root-Cause Rendering, Audio & Color Grading Fix" \
-              --notes "إصلاح جذري حقيقي لمشاكل الاختبار الفعلي على أندرويد (V8): (1) إصلاح محرك الصوت بالكامل عبر ClipAudioClassifier محلي لكتم الضجيج والأصوات غير الضرورية تلقائيًا وإبقاء الحوار فقط مع Audio Ducking ديناميكي وتطبيع مسار SFX إلى 44.1kHz Stereo ونسخ الموسيقى المدمجة لملف cache حقيقي لضمان استقرار Media3، (2) إصلاح التلوين السينمائي بتفعيل 7 متغيرات GLSL كانت ميتة (uHalation/uBloom/uLensFlare/uDof/uSelectiveColor/uContrastTrim/uSaturationTrim) مع تحميل ملفات 3D .cube LUT الحقيقية تلقائيًا وإبقاء حماية البشرة نشطة حتى مع الـ LUT، (3) ربط حقول colorHistogram وavgContrast وhasVisualDetail التي كانت مفقودة في LocalVideoAnalyzer، (4) انتقالات ثنائية الاتجاه (دخول/خروج) وإلغاء سقف 8 إطارات وتوسيع multi-shot للمشاريع القصيرة، (5) سجل تدقيق تنفيذ حقيقي Render Audit Log مع قياس فرق السطوع والتشبع قبل/بعد التصدير داخل MP4 الناتج."
+              --title "CINEMA AI Studio v9.0.0 — Permanently Signed (Keystore + V9 Fixes)" \
+              --notes "${RELEASE_NOTES}"
           fi
 
       - name: Upload CINEMA AI APK Artifact
@@ -74,3 +97,7 @@ jobs:
           name: CINEMA-AI-debug-apk
           path: CINEMA-AI-v9.0.0.apk
           if-no-files-found: error
+
+      - name: Cleanup Temporary Keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/cinema-ai-release.jks"
