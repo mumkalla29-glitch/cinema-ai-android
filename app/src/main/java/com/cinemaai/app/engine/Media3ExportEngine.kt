@@ -600,7 +600,7 @@ class Media3ExportEngine(private val context: Context) {
             // Real speech-aware Audio Ducking: smoothly lower music ONLY during clips with kept dialogue!
             if (dialogueWindows.any { (s, e) -> tMs >= s && tMs <= e }) {
                 g *= 0.34f
-            } else if (dialogueWindows.any { (s, e) -> tMs in (s - 250f)..s || tMs in e..(e + 250f) }) {
+            } else if (dialogueWindows.any { (s, e) -> tMs in (s.toFloat() - 250f)..s.toFloat() || tMs in e.toFloat()..(e.toFloat() + 250f) }) {
                 g *= 0.62f
             }
 
@@ -626,7 +626,7 @@ class Media3ExportEngine(private val context: Context) {
     }
 
     /**
-     * V9.0 FIX: Materialize bundled res/raw/*.m4a tracks into context.cacheDir/audio_cache/
+     * V9.0 FIX: Materialize bundled raw m4a tracks into cacheDir/audio_cache/
      * and return Uri.fromFile(...) for 100% reliable Media3 Transformer & MediaMetadataRetriever extraction!
      */
     fun resolveMusicUri(plan: EditPlan): Uri? {
