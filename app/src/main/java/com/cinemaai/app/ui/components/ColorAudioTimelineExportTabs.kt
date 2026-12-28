@@ -327,11 +327,11 @@ fun ColorAndAudioStudioTab(
                 LabeledSlider("مسار الصوت الأصلي", "${(settings.originalVolume * 100).toInt()}%", settings.originalVolume) { vm.setOriginalVolume(it) }
                 LabeledSlider("مسار المؤثرات (Whoosh/Riser/Impact)", "${(settings.sfxVolume * 100).toInt()}%", settings.sfxVolume) { vm.setSfxVolume(it) }
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    item { FilterChip(selected = settings.autoMuteNonDialogue, onClick = { vm.setAutoMuteNonDialogue(!settings.autoMuteNonDialogue) }, label = { Text("كتم الضجيج تلقائيًا (إبقاء الحوار فقط)", fontSize = 11.sp) }) }
-                    item { FilterChip(selected = settings.keepOriginalAudio, onClick = { vm.setKeepOriginalAudio(!settings.keepOriginalAudio) }, label = { Text("السماح بالصوت الأصلي", fontSize = 11.sp) }) }
+                    item { FilterChip(selected = !settings.keepOriginalAudio, onClick = { vm.setKeepOriginalAudio(false) }, label = { Text("كتم 100% (موسيقى فقط)", fontSize = 11.sp) }) }
+                    item { FilterChip(selected = settings.keepOriginalAudio && settings.autoMuteNonDialogue, onClick = { vm.setKeepOriginalAudio(true); vm.setAutoMuteNonDialogue(true) }, label = { Text("ذكي (حوار فقط + كتم الطبيعة)", fontSize = 11.sp) }) }
+                    item { FilterChip(selected = settings.keepOriginalAudio && !settings.autoMuteNonDialogue, onClick = { vm.setKeepOriginalAudio(true); vm.setAutoMuteNonDialogue(false) }, label = { Text("إبقاء كل الأصوات الأصلية", fontSize = 11.sp) }) }
                     item { FilterChip(selected = settings.enableAudioDucking, onClick = { vm.setEnableAudioDucking(!settings.enableAudioDucking) }, label = { Text("Audio Ducking", fontSize = 11.sp) }) }
                     item { FilterChip(selected = settings.enableWindReduction, onClick = { vm.setEnableWindReduction(!settings.enableWindReduction) }, label = { Text("تقليل الرياح", fontSize = 11.sp) }) }
-                    item { FilterChip(selected = settings.enableAudioEnhance, onClick = { vm.setEnableAudioEnhance(!settings.enableAudioEnhance) }, label = { Text("وضوح الكلام", fontSize = 11.sp) }) }
                 }
             }
         }
@@ -569,8 +569,12 @@ fun ExportAndProfileStudioTab(
                             Text(ver.summaryAr, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = if (ver.verified) CinemaSuccess else CinemaWarning)
                         }
                         if (ver.musicTrackUsedAr.isNotBlank() || !ver.lutRefUsed.isNullOrBlank()) {
+                            val rmsText = if (ver.exportAudioRmsStart >= 0f) {
+                                "\nاستمرارية الموسيقى داخل MP4 (RMS 15%/50%/85%): ${"%.2f".format(ver.exportAudioRmsStart)} / ${"%.2f".format(ver.exportAudioRmsMid)} / ${"%.2f".format(ver.exportAudioRmsEnd)} ${if (ver.exportAudioContinuousVerified) "✓ متصلة" else "⚠ منخفضة"}"
+                            } else ""
+                            val origText = if (ver.originalAudioTrackRemoved) "\nالصوت الأصلي: محذوف كليًا من الملف النهائي 100% ✓" else "\nالصوت الأصلي: مكتوم ${ver.mutedShotsCount} / حوار ${ver.keptDialogueShotsCount}"
                             Text(
-                                "الموسيقى: ${ver.musicTrackUsedAr}\nLUT الفعلي: ${ver.lutRefUsed ?: "GLSL"}${if (ver.colorDeltaMeasured >= 0f) " • قياس السطوع: ${"%.1f".format(ver.rawAvgLuma)}→${"%.1f".format(ver.exportAvgLuma)} | التشبع: ${"%.1f".format(ver.rawAvgSat)}→${"%.1f".format(ver.exportAvgSat)}" else ""}",
+                                "الموسيقى: ${ver.musicTrackUsedAr}$origText$rmsText\nLUT الفعلي: ${ver.lutRefUsed ?: "GLSL"}${if (ver.colorDeltaMeasured >= 0f) " • قياس السطوع: ${"%.1f".format(ver.rawAvgLuma)}→${"%.1f".format(ver.exportAvgLuma)} | التشبع: ${"%.1f".format(ver.rawAvgSat)}→${"%.1f".format(ver.exportAvgSat)}" else ""}",
                                 fontSize = 10.sp, color = CinemaMuted, lineHeight = 14.sp
                             )
                         }

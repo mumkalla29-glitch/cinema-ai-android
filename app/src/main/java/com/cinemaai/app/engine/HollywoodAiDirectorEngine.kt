@@ -277,21 +277,41 @@ object HollywoodAiDirectorEngine {
             edlCursor = en
             val srcClip = clipMap[d.clipId]
             val srcAnalysis = analysisByClip[d.clipId]
+            val isNatureOrMusicMode = settings.productionMode in setOf(
+                ProductionMode.NATURE_TRAVEL,
+                ProductionMode.LUXURY_CINEMA,
+                ProductionMode.BEAT_SYNC,
+                ProductionMode.ADVENTURE_YOUTH
+            )
+            val isNatureScene = srcAnalysis?.sceneTags?.any {
+                it.contains("طبيعة") || it.contains("سماء") || it.contains("بحر") || it.contains("خضرة")
+            } == true || srcAnalysis?.sceneTypeAr?.let {
+                it.contains("طبيع") || it.contains("بحر") || it.contains("سماء") || it.contains("جبال") || it.contains("أفق") || it.contains("ليلي")
+            } == true
+            val hasVerifiedHumanFace = (srcAnalysis?.faceCount ?: 0) > 0
+            val realDialogueCandidate = hasVerifiedHumanFace &&
+                srcAnalysis?.hasDialogueLikely == true &&
+                (srcAnalysis.audioNoiseScore < 65)
+
             val (muted, gain, reason) = when {
                 !settings.keepOriginalAudio || srcClip?.hasAudio != true ->
-                    Triple(true, 0f, if (srcClip?.hasAudio != true) "بدون صوت أصلي" else "مكتوم باختيارك")
+                    Triple(true, 0f, if (srcClip?.hasAudio != true) "بدون صوت أصلي" else "مكتوم بالكامل 100% باختيارك")
                 d.speed < 0.85f ->
                     Triple(true, 0f, "مكتوم تلقائيًا أثناء الحركة البطيئة لمنع تشوه الصوت")
                 effectiveMusic == BuiltinMusicTrack.NONE ->
                     Triple(false, settings.originalVolume.coerceIn(0.20f, 1f), "مُبقى (بدون موسيقى خلفية)")
                 !settings.autoMuteNonDialogue ->
                     Triple(false, settings.originalVolume.coerceIn(0.10f, 0.85f), "مُبقى حسب اختيارك اليدوي")
-                srcAnalysis?.hasDialogueLikely == true && (srcAnalysis.audioNoiseScore < 75) ->
-                    Triple(false, settings.originalVolume.coerceIn(0.45f, 0.82f), srcAnalysis.speechDetectedReasonAr)
-                preferKeepSpeechMode && (srcAnalysis?.audioNoiseScore ?: 50) < 68 ->
-                    Triple(false, settings.originalVolume.coerceIn(0.42f, 0.78f), "حوار/صوت طبيعي مناسب لنمط ${settings.productionMode.labelAr}")
+                isNatureOrMusicMode && !preferKeepSpeechMode ->
+                    Triple(true, 0f, "مكتوم 100% (نمط ${settings.productionMode.labelAr} موسيقي مستمر)")
+                isNatureScene && !hasVerifiedHumanFace ->
+                    Triple(true, 0f, "مكتوم 100% (مشهد طبيعة بدون وجوه أو حوار)")
+                realDialogueCandidate && !isNatureScene ->
+                    Triple(false, settings.originalVolume.coerceIn(0.45f, 0.82f), "حوار مؤكد (وجوه + صوت بشري): ${srcAnalysis?.speechDetectedReasonAr.orEmpty()}")
+                preferKeepSpeechMode && hasVerifiedHumanFace && (srcAnalysis?.audioNoiseScore ?: 50) < 68 ->
+                    Triple(false, settings.originalVolume.coerceIn(0.42f, 0.78f), "حوار/صوت بشري مناسب لنمط ${settings.productionMode.labelAr}")
                 else ->
-                    Triple(true, 0f, srcAnalysis?.speechDetectedReasonAr ?: "مكتوم تلقائيًا لمنع تضارب الأصوات مع الموسيقى")
+                    Triple(true, 0f, if (!hasVerifiedHumanFace) "مكتوم 100% (لا يوجد وجوه/حوار مؤكد — منع تضارب مع الموسيقى)" else (srcAnalysis?.speechDetectedReasonAr ?: "مكتوم تلقائيًا لمنع تضارب الأصوات مع الموسيقى"))
             }
             d.copy(
                 shotIndex = idx + 1,

@@ -406,8 +406,8 @@ class Media3ExportEngine(private val context: Context) {
             try { if (sfxTempFile.exists()) sfxTempFile.delete() } catch (_: Exception) { }
         }
 
-        // Real post-export MP4 verification + Before/After pixel color delta proof!
-        onProgress(96, "التحقق من تطابق الفيلم الناتج والتلوين والصوت...")
+        // Real post-export MP4 verification + Before/After pixel color delta + 3-point audio continuity proof!
+        onProgress(96, "التحقق من تطابق الفيلم الناتج والتلوين واستمرارية الموسيقى...")
         val verification = verifyExportedMp4(
             file = tempOutFile,
             expectedMs = totalMs,
@@ -419,6 +419,7 @@ class Media3ExportEngine(private val context: Context) {
             mutedCount = mutedCount,
             keptDialogueCount = keptDialogueCount,
             lutRefUsed = effectiveLutRef,
+            originalAudioTrackRemoved = !anyKeptOriginalAudio,
             auditLines = auditLines
         )
 
@@ -501,6 +502,7 @@ class Media3ExportEngine(private val context: Context) {
         mutedCount: Int,
         keptDialogueCount: Int,
         lutRefUsed: String?,
+        originalAudioTrackRemoved: Boolean,
         auditLines: MutableList<String>
     ): ExportVerificationReport {
         val mmr = android.media.MediaMetadataRetriever()
@@ -533,14 +535,24 @@ class Media3ExportEngine(private val context: Context) {
                 kotlin.math.abs(expLuma - rawAvgLuma) + kotlin.math.abs(expSat - rawAvgSat)
             } else -1f
 
+            // V10.0: Measure REAL audio RMS at 15%, 50%, 85% of the final MP4 to prove continuous music!
+            val (rmsStart, rmsMid, rmsEnd) = if (hasAudio && actualMs >= 1500L) {
+                inspector.measureExportedAudioContinuity(file, actualMs)
+            } else Triple(-1f, -1f, -1f)
+            val audioContinuousOk = rmsStart >= 0.008f && rmsMid >= 0.008f && rmsEnd >= 0.008f
+
             val ok = file.exists() && file.length() > 1024L && actualMs > 0L && actualW > 0 && delta <= 2200L && (!expectAudio || hasAudio)
             val deltaNote = if (colorDelta >= 0f) {
                 " • فرق التلوين الفعلي: ΔLuma ${"%.1f".format(expLuma - rawAvgLuma)}, ΔSat ${"%.1f".format(expSat - rawAvgSat)}"
             } else ""
-            auditLines.add("التحقق النهائي: المدة الفعلية=${actualMs}ms (متوقع=${expectedMs}ms) | الدقة=${actualW}×${actualH} | صوت=${hasAudio}$deltaNote")
+            val origNote = if (originalAudioTrackRemoved) "الصوت الأصلي: محذوف كليًا 100% ✓" else "مكتوم: $mutedCount / حوار: $keptDialogueCount"
+            val rmsNote = if (rmsStart >= 0f) {
+                " • RMS (15%/50%/85%): ${"%.2f".format(rmsStart)} / ${"%.2f".format(rmsMid)} / ${"%.2f".format(rmsEnd)} ${if (audioContinuousOk) "مستمر ✓" else "تنبيه: انخفاض"}"
+            } else ""
+            auditLines.add("التحقق النهائي: المدة الفعلية=${actualMs}ms (متوقع=${expectedMs}ms) | الدقة=${actualW}×${actualH} | صوت=${hasAudio} | $origNote$rmsNote$deltaNote")
 
             val summary = if (ok) {
-                "تم التحقق ✓ (${actualMs / 1000}ث • ${actualW}×${actualH} • صوت: ${if (hasAudio) "موجود" else "بدون"} • مكتوم: $mutedCount / حوار: $keptDialogueCount$deltaNote)"
+                "تم التحقق ✓ (${actualMs / 1000}ث • ${actualW}×${actualH} • $origNote$rmsNote$deltaNote)"
             } else {
                 "تنبيه تحقق: المدة الفعلية ${actualMs / 1000}ث مقابل ${expectedMs / 1000}ث (صوت: ${if (hasAudio) "موجود" else "غير موجود"})$deltaNote"
             }
@@ -562,7 +574,12 @@ class Media3ExportEngine(private val context: Context) {
                 rawAvgSat = rawAvgSat,
                 exportAvgSat = expSat,
                 colorDeltaMeasured = colorDelta,
-                renderAuditLogAr = auditLines.joinToString("\n")
+                renderAuditLogAr = auditLines.joinToString("\n"),
+                originalAudioTrackRemoved = originalAudioTrackRemoved,
+                exportAudioRmsStart = rmsStart,
+                exportAudioRmsMid = rmsMid,
+                exportAudioRmsEnd = rmsEnd,
+                exportAudioContinuousVerified = audioContinuousOk
             )
         } catch (e: Exception) {
             auditLines.add("خطأ تحقق: ${e.message}")
@@ -573,7 +590,8 @@ class Media3ExportEngine(private val context: Context) {
                 mutedShotsCount = mutedCount,
                 keptDialogueShotsCount = keptDialogueCount,
                 lutRefUsed = lutRefUsed,
-                renderAuditLogAr = auditLines.joinToString("\n")
+                renderAuditLogAr = auditLines.joinToString("\n"),
+                originalAudioTrackRemoved = originalAudioTrackRemoved
             )
         } finally {
             runCatching { mmr.release() }

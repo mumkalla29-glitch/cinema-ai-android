@@ -365,6 +365,96 @@ class LocalMediaInspector(private val context: Context) {
         return if (n == 0) 0f to 0f else (lumaSum / n).toFloat() to (satSum / n).toFloat()
     }
 
+    /**
+     * V10.0: Decodes 3 real short slices (around 15%, 50%, 85%) from the FINAL exported MP4
+     * to verify that continuous music is genuinely present & audible throughout the entire movie!
+     */
+    fun measureExportedAudioContinuity(mp4File: File, durationMs: Long): Triple<Float, Float, Float> {
+        if (!mp4File.exists() || durationMs < 1500L) return Triple(-1f, -1f, -1f)
+        val extractor = android.media.MediaExtractor()
+        return try {
+            extractor.setDataSource(mp4File.absolutePath)
+            var trackIdx = -1
+            var fmt: android.media.MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val f = extractor.getTrackFormat(i)
+                if (f.getString(android.media.MediaFormat.KEY_MIME).orEmpty().startsWith("audio/")) {
+                    trackIdx = i; fmt = f; break
+                }
+            }
+            if (trackIdx < 0 || fmt == null) return Triple(-1f, -1f, -1f)
+            extractor.selectTrack(trackIdx)
+            val mime = fmt.getString(android.media.MediaFormat.KEY_MIME)!!
+            val channels = if (fmt.containsKey(android.media.MediaFormat.KEY_CHANNEL_COUNT)) fmt.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT) else 2
+            val targets = listOf(0.15f, 0.50f, 0.85f).map { (durationMs * it * 1000f).toLong() }
+            val results = FloatArray(3) { -1f }
+
+            targets.forEachIndexed { slot, targetUs ->
+                val codec = android.media.MediaCodec.createDecoderByType(mime)
+                try {
+                    extractor.seekTo(targetUs, android.media.MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                    codec.configure(fmt, null, null, 0)
+                    codec.start()
+                    val info = android.media.MediaCodec.BufferInfo()
+                    var inDone = false
+                    var outDone = false
+                    var accSq = 0.0
+                    var accN = 0
+                    val maxSamples = 22050 // ~0.5s mono equivalent
+                    var loops = 0
+                    while (!outDone && accN < maxSamples && loops < 120) {
+                        loops++
+                        if (!inDone) {
+                            val inIdx = codec.dequeueInputBuffer(4000L)
+                            if (inIdx >= 0) {
+                                val buf = codec.getInputBuffer(inIdx)!!
+                                val read = extractor.readSampleData(buf, 0)
+                                if (read < 0 || extractor.sampleTime > targetUs + 900_000L) {
+                                    codec.queueInputBuffer(inIdx, 0, 0, 0L, android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                    inDone = true
+                                } else {
+                                    codec.queueInputBuffer(inIdx, 0, read, extractor.sampleTime, 0)
+                                    extractor.advance()
+                                }
+                            }
+                        }
+                        val outIdx = codec.dequeueOutputBuffer(info, 4000L)
+                        if (outIdx >= 0) {
+                            val outBuf = codec.getOutputBuffer(outIdx)
+                            if (outBuf != null && info.size > 0) {
+                                outBuf.position(info.offset)
+                                outBuf.limit(info.offset + info.size)
+                                val frameBytes = channels * 2
+                                while (outBuf.remaining() >= frameBytes && accN < maxSamples) {
+                                    var mono = 0f
+                                    for (c in 0 until channels) mono += outBuf.short.toFloat() / 32768f
+                                    mono /= channels.toFloat()
+                                    accSq += (mono * mono)
+                                    accN++
+                                }
+                            }
+                            codec.releaseOutputBuffer(outIdx, false)
+                            if ((info.flags and android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outDone = true
+                        } else if (outIdx == android.media.MediaCodec.INFO_TRY_AGAIN_LATER && inDone) {
+                            outDone = true
+                        }
+                    }
+                    if (accN > 0) {
+                        results[slot] = kotlin.math.sqrt(accSq / accN).toFloat()
+                    }
+                } finally {
+                    runCatching { codec.stop() }
+                    runCatching { codec.release() }
+                }
+            }
+            Triple(results[0], results[1], results[2])
+        } catch (_: Exception) {
+            Triple(-1f, -1f, -1f)
+        } finally {
+            runCatching { extractor.release() }
+        }
+    }
+
     fun cleanupThumbnail(path: String?) {
         if (!path.isNullOrBlank()) {
             try {

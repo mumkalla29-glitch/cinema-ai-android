@@ -832,7 +832,13 @@ data class ExportVerificationReport(
     val rawAvgSat: Float = -1f,
     val exportAvgSat: Float = -1f,
     val colorDeltaMeasured: Float = -1f,
-    val renderAuditLogAr: String = ""
+    val renderAuditLogAr: String = "",
+    // v10.0 real final-MP4 audio removal & 3-point continuity RMS verification
+    val originalAudioTrackRemoved: Boolean = false,
+    val exportAudioRmsStart: Float = -1f,
+    val exportAudioRmsMid: Float = -1f,
+    val exportAudioRmsEnd: Float = -1f,
+    val exportAudioContinuousVerified: Boolean = false
 )
 
 data class ExportResult(
