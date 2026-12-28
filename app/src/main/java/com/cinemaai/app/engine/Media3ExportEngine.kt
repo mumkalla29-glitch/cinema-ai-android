@@ -193,7 +193,7 @@ class Media3ExportEngine(private val context: Context) {
                     selectiveColorBoost = if (decision.styleId != CinematicStyle.CLEAN_NATURAL.id) plan.shaderFx.selectiveColorBoost else 0f,
                     outgoingTransitionKind = decision.outgoingTransitionKind,
                     outgoingTransitionDurationUs = decision.outgoingTransitionDurationMs * 1000L,
-                    highlightRollOff = if (plan.enableColorGrading) plan.shaderFx.highlightRollOff else 0f
+                    highlightRollOff = if (decision.styleId != CinematicStyle.CLEAN_NATURAL.id) plan.shaderFx.highlightRollOff else 0f
                 )
             )
 
