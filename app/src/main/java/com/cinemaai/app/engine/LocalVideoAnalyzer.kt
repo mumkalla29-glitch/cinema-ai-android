@@ -274,20 +274,29 @@ class LocalVideoAnalyzer {
             if (duplicateOf != null) append("متقاربة بصريًا مع #$duplicateOf.")
         }.trim()
 
-        // V9.0 FIX: Actually populate colorHistogram, avgContrast, deadHeadMs, deadTailMs, hasVisualDetail!
-        // Previously these were computed per frame in FrameStats and silently DROPPED!
+        // V9.0 + V11.0: Populate colorHistogram, avgContrast, deadHeadMs/deadTailMs (including real BLACK frames!), hasVisualDetail!
         val avgHist = FloatArray(12) { bin ->
             (stats.map { it.colorHist[bin] }.average().toFloat()).coerceIn(0f, 1f)
         }.toList()
         val avgLumaStd = stats.map { it.lumaStd }.average().toFloat()
         val avgContrastNorm = (avgLumaStd / 58f).coerceIn(0.65f, 1.45f)
         val hasVisualDetail = stats.map { it.detailRatio }.average().toFloat() >= 0.42f
-        val deadHeadMs = if (clip.durationMs >= 5000L && stats.size >= 3 && stats.first().sharpness < avgSharp * 0.65f) {
-            minOf(450L, clip.durationMs / 10)
+        val headIsBlackOrBlurry = clip.durationMs >= 2600L && stats.size >= 3 &&
+            (stats.first().avgLuma <= 14f || (clip.durationMs >= 5000L && stats.first().sharpness < avgSharp * 0.65f))
+        val tailIsBlackOrBlurry = clip.durationMs >= 2600L && stats.size >= 3 &&
+            (stats.last().avgLuma <= 14f || (clip.durationMs >= 5000L && stats.last().sharpness < avgSharp * 0.65f))
+        val deadHeadMs = if (headIsBlackOrBlurry) {
+            if (stats.first().avgLuma <= 14f) minOf(650L, clip.durationMs / 6) else minOf(450L, clip.durationMs / 10)
         } else 0L
-        val deadTailMs = if (clip.durationMs >= 5000L && stats.size >= 3 && stats.last().sharpness < avgSharp * 0.65f) {
-            minOf(450L, clip.durationMs / 10)
+        val deadTailMs = if (tailIsBlackOrBlurry) {
+            if (stats.last().avgLuma <= 14f) minOf(650L, clip.durationMs / 6) else minOf(450L, clip.durationMs / 10)
         } else 0L
+        // Lightweight honest vehicle/high-speed motion heuristic (no 90MB neural detector!)
+        if (maxFaces == 0 && motionScore >= 52 && avgContrastNorm >= 1.05f && abs(shiftXSum) >= 1.0f) {
+            tags.add("مركبة/حركة جانبية محتملة")
+        }
+        val blackFrameCount = stats.count { it.avgLuma <= 14f }
+        if (blackFrameCount > 0) tags.add("إطارات داكنة/سوداء ($blackFrameCount)")
 
         return ClipAnalysis(
             clipId = clip.id,

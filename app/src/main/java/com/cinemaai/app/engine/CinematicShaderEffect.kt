@@ -64,7 +64,9 @@ class CinematicShaderEffect(
     private val selectiveColorBoost: Float = 0f,
     // v9.0 two-sided seamless outgoing transitions (whip/zoom/light-leak/dissolve tail)
     private val outgoingTransitionKind: TransitionKind = TransitionKind.HARD_CUT,
-    private val outgoingTransitionDurationUs: Long = 0L
+    private val outgoingTransitionDurationUs: Long = 0L,
+    // v11.0 DaVinci/OCIO-inspired filmic highlight roll-off & shadow toe protection
+    private val highlightRollOff: Float = 0.38f
 ) : GlEffect {
 
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
@@ -102,6 +104,7 @@ class CinematicShaderEffect(
             selectiveColorBoost = selectiveColorBoost.coerceIn(0f, 0.55f),
             outgoingTransitionKind = outgoingTransitionKind,
             outgoingTransitionDurationUs = outgoingTransitionDurationUs,
+            highlightRollOff = highlightRollOff.coerceIn(0f, 0.85f),
             useHdr = useHdr
         )
     }
@@ -144,6 +147,7 @@ private class CinematicShaderProgramV3(
     private val selectiveColorBoost: Float,
     private val outgoingTransitionKind: TransitionKind,
     private val outgoingTransitionDurationUs: Long,
+    private val highlightRollOff: Float,
     useHdr: Boolean
 ) : BaseGlShaderProgram(useHdr, 1) {
 
@@ -415,6 +419,7 @@ private class CinematicShaderProgramV3(
             program.setFloatUniform("uLensFlare", lensFlareAmount)
             program.setFloatUniform("uDof", dofSoftness)
             program.setFloatUniform("uSelectiveColor", selectiveColorBoost)
+            program.setFloatUniform("uHighlightRollOff", highlightRollOff)
             program.setFloatUniform("uBlackLift", blackLift)
             program.setFloatUniform("uMono", isMonochrome)
             program.setFloatsUniform("uShadowTint", shadowTint)
@@ -502,6 +507,7 @@ private class CinematicShaderProgramV3(
             uniform float uLensFlare;
             uniform float uDof;
             uniform float uSelectiveColor;
+            uniform float uHighlightRollOff;
             uniform float uFade;
             uniform float uFlash;
             uniform float uWhipBlur;
@@ -513,6 +519,15 @@ private class CinematicShaderProgramV3(
 
             float rand(vec2 co) {
                 return fract(sin(dot(co, vec2(12.9898, 78.233))) * 43758.5453);
+            }
+
+            // V11.0 DaVinci / OCIO-inspired filmic highlight shoulder & shadow toe curve
+            vec3 applyFilmicRollOff(vec3 c, float amt) {
+                if (amt <= 0.01) return c;
+                vec3 shoulder = c / (vec3(1.0) + max(vec3(0.0), c - 0.60) * (amt * 1.15));
+                // Gentle shadow toe lift prevents crushed blacks under dark cinematic LUTs
+                vec3 toe = shoulder + (1.0 - smoothstep(0.0, 0.28, shoulder)) * (amt * 0.055);
+                return clamp(mix(c, toe, amt), 0.0, 1.0);
             }
 
             vec3 sampleLut3D(vec3 c) {
@@ -596,6 +611,9 @@ private class CinematicShaderProgramV3(
                     col += uHighlightTint * highMask * 0.90;
                     col = mix(matchedOrig, col, uLutStrength);
                 }
+
+                // V11.0 Filmic Highlight Roll-Off & Shadow Toe (prevents clipped skies & crushed blacks)
+                col = applyFilmicRollOff(col, uHighlightRollOff);
 
                 // V9.0 FIX: Skin-tone protection now ALWAYS runs (both WITH and WITHOUT 3D .cube LUT!)
                 if (uProtectSkin > 0.5 && uMono < 0.5) {

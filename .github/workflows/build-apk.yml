@@ -58,14 +58,14 @@ jobs:
           CINEMA_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           gradle assembleDebug --no-daemon --stacktrace
-          cp app/build/outputs/apk/debug/app-debug.apk CINEMA-AI-v10.0.0.apk
+          cp app/build/outputs/apk/debug/app-debug.apk CINEMA-AI-v11.0.0.apk
 
       - name: Verify APK Permanent Signing Certificate
         run: |
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
           APKSIGNER="$(find "${SDK_DIR}/build-tools" -name apksigner | sort -V | tail -n 1)"
           echo "Using apksigner: ${APKSIGNER}"
-          CERT_OUT="$("${APKSIGNER}" verify --print-certs CINEMA-AI-v10.0.0.apk)"
+          CERT_OUT="$("${APKSIGNER}" verify --print-certs CINEMA-AI-v11.0.0.apk)"
           echo "${CERT_OUT}"
           EXPECTED_SHA256="983eb2676c5ea023fa2f7e234223668c5ee85cf48449e29bff81f4a2e2f1156a"
           ACTUAL_SHA256="$(echo "${CERT_OUT}" | grep -i "certificate SHA-256 digest:" | awk '{print tolower($NF)}' | head -n 1)"
@@ -81,13 +81,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          RELEASE_NOTES="إصدار V10.0.0 (تحديث مباشر فوق V9 الموقّع بالمفتاح الدائم بدون حذف البيانات): (1) إصلاح خطأ اعتبار مقاطع الطبيعة حوارًا في V9 بإلزام وجود وجه بشري مكتشف (faceCount > 0) ومنع فك الكتم تلقائيًا على مشاهد الطبيعة والسماء والبحر والجبال، (2) إضافة زر فوري «كتم 100% (موسيقى فقط)» لحذف مسار الصوت الأصلي كليًا من ملف MP4 النهائي، (3) إضافة فحص حقيقي لاستمرارية الموسيقى داخل ملف MP4 النهائي عبر قياس RMS عند 15% و50% و85% من مدة الفيلم."
-          if gh release view v10.0.0 >/dev/null 2>&1; then
-            gh release upload v10.0.0 CINEMA-AI-v10.0.0.apk --clobber
-            gh release edit v10.0.0 --title "CINEMA AI Studio v10.0.0 — Nature 100% Mute & MP4 Audio Continuity Proof" --notes "${RELEASE_NOTES}"
+          RELEASE_NOTES="إصدار CINEMA AI STUDIO PRO V11.0.0 (تحديث مباشر فوق V10 الموقّع بالمفتاح الدائم بدون حذف البيانات): (1) مصدّر جداول زمنية OpenTimelineIO (Timeline.1 JSON) متوافق مع DaVinci Resolve وPremiere وBlender دون أي تضخيم برمجي، (2) منحنى DaVinci/OCIO Filmic Highlight Roll-Off وShadow Toe حقيقي في GLSL لمنع حرق السماء وسحق الظلال مع شريط تحكم في استوديو هوليوود، (3) تحليل موسيقى الهاتف حتى 60 ثانية وإعادة بناء خطة المونتاج تلقائيًا لمزامنتها + حفظ نسخة cache آمنة من ملفات content://، (4) كشف الإطارات السوداء/الميتة في بداية ونهاية المقاطع مع الفحص الـ 14 في الناقد السينمائي، (5) تقرير تدقيق شامل لجميع المستودعات الـ 11 وتراخيصها في THIRD_PARTY_NOTICES.md."
+          if gh release view v11.0.0 >/dev/null 2>&1; then
+            gh release upload v11.0.0 CINEMA-AI-v11.0.0.apk --clobber
+            gh release edit v11.0.0 --title "CINEMA AI Studio Pro v11.0.0 — OTIO, Filmic Roll-Off & Smart Phone Music" --notes "${RELEASE_NOTES}"
           else
-            gh release create v10.0.0 CINEMA-AI-v10.0.0.apk \
-              --title "CINEMA AI Studio v10.0.0 — Nature 100% Mute & MP4 Audio Continuity Proof" \
+            gh release create v11.0.0 CINEMA-AI-v11.0.0.apk \
+              --title "CINEMA AI Studio Pro v11.0.0 — OTIO, Filmic Roll-Off & Smart Phone Music" \
               --notes "${RELEASE_NOTES}"
           fi
 
@@ -95,7 +95,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: CINEMA-AI-debug-apk
-          path: CINEMA-AI-v10.0.0.apk
+          path: CINEMA-AI-v11.0.0.apk
           if-no-files-found: error
 
       - name: Cleanup Temporary Keystore

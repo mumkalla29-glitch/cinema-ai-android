@@ -207,6 +207,7 @@ class ProjectRepository(context: Context) {
                 put("lensFlareAmount", settings.shaderFx.lensFlareAmount.toDouble())
                 put("dofSoftness", settings.shaderFx.dofSoftness.toDouble())
                 put("selectiveColorBoost", settings.shaderFx.selectiveColorBoost.toDouble())
+                put("highlightRollOff", settings.shaderFx.highlightRollOff.toDouble())
             })
             put("titleOverlay", JSONObject().apply {
                 put("enabled", settings.titleOverlay.enabled)
@@ -305,7 +306,8 @@ class ProjectRepository(context: Context) {
                         bloomAmount = fxObj.optDouble("bloomAmount", 0.12).toFloat(),
                         lensFlareAmount = fxObj.optDouble("lensFlareAmount", 0.0).toFloat(),
                         dofSoftness = fxObj.optDouble("dofSoftness", 0.0).toFloat(),
-                        selectiveColorBoost = fxObj.optDouble("selectiveColorBoost", 0.12).toFloat()
+                        selectiveColorBoost = fxObj.optDouble("selectiveColorBoost", 0.12).toFloat(),
+                        highlightRollOff = fxObj.optDouble("highlightRollOff", 0.38).toFloat()
                     )
                 } else AdvancedShaderFxConfig(),
                 surpriseSeed = o.optInt("surpriseSeed", 0),

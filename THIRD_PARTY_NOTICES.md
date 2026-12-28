@@ -1,49 +1,54 @@
-# THIRD-PARTY NOTICES — CINEMA AI Android
+# THIRD-PARTY NOTICES — CINEMA AI STUDIO PRO V11
 
-CINEMA AI Android runs 100% natively on Android (Kotlin, Jetpack Compose, Media3 Transformer, OpenGL ES2).
-Zero Python runtimes and zero AGPL-3.0 source code are bundled or copied into this application.
+CINEMA AI Android runs 100% natively on Android (Kotlin, Jetpack Compose, **Media3 Transformer**, **OpenGL ES 2.0**, **MediaCodec**).
+Zero Python runtimes, zero GPL/AGPL source code, and zero bloated C++ desktop frameworks are bundled inside the ~25 MB offline APK.
 
-## 1. Algorithmic Clean-Room Acknowledgements (Permissive Licenses)
+---
 
-### Breakthrough / PySceneDetect
+## 1. Integrated Libraries & Clean-Room Algorithmic Acknowledgements
+
+### androidx / media (Media3) — **INTEGRATED**
+- **Repository:** https://github.com/androidx/media
+- **License:** Apache-2.0
+- **Usage:** Hardware-accelerated video decoding/encoding (`media3-transformer:1.4.1`), OpenGL ES effect graph (`media3-effect`), playback (`media3-exoplayer`), and UI (`media3-ui`).
+- **Android Compatibility:** Native first-party Google Android library.
+- **Commercial Compatibility:** YES (Apache-2.0).
+
+### Breakthrough / PySceneDetect — **CLEAN-ROOM PORT**
 - **Repository:** https://github.com/Breakthrough/PySceneDetect
-- **Evaluated Commit:** `889a6e7e1128` (2026-12-23)
 - **License:** BSD-3-Clause
-- **Usage in CINEMA AI:** Clean-room native Kotlin algorithmic port in `ShotDetectionEngine.kt` implementing HSV weighted `ContentDetector`, rolling-window `AdaptiveDetector`, and single-frame `FlashFilter` concepts without Python or OpenCV dependencies.
-- **Commercial Compatibility:** YES (BSD-3-Clause).
-- **Notice:** Copyright (C) 2018 Brandon Castellano. Redistribution and use in source and binary forms, with or without modification, are permitted under the BSD 3-Clause License conditions.
+- **Usage:** Clean-room native Kotlin port in `ShotDetectionEngine.kt` (HSV `ContentDetector`, rolling `AdaptiveDetector`, and two-pass `FlashFilter`).
+- **Notice:** Copyright (C) 2018 Brandon Castellano.
 
-### ZiadAbdelkarim / beat-synced-edit
+### ZiadAbdelkarim / beat-synced-edit — **CLEAN-ROOM PORT**
 - **Repository:** https://github.com/ZiadAbdelkarim/beat-synced-edit
-- **Evaluated Commit:** `48c09c92ee69` (2026-08-08)
 - **License:** MIT
-- **Usage in CINEMA AI:** Clean-room native Kotlin algorithmic port in `MusicIntelligenceEngine.kt` incorporating cumsum non-overlapping best-energy segment extraction (`beat_map.py`) and energy-level-to-beat matching strategy (`plan_edit.py`).
-- **Commercial Compatibility:** YES (MIT).
-- **Notice:** MIT License — Copyright (c) ZiadAbdelkarim.
+- **Usage:** Clean-room native Kotlin port in `MusicIntelligenceEngine.kt` (`cumsum` non-overlapping best-energy segment finder and `INTRO/BUILD/DROP/VALLEY/OUTRO` slot mapping).
 
-## 2. Evaluated & NOT Copied / NOT Bundled
+### AcademySoftwareFoundation / OpenTimelineIO — **SCHEMA INTEROP**
+- **Repository:** https://github.com/AcademySoftwareFoundation/OpenTimelineIO
+- **License:** Apache-2.0
+- **Usage:** Clean-room native Kotlin JSON schema serializer in `OpenTimelineExporter.kt` exporting genuine `Timeline.1` / `Track.1` / `Clip.2` / `RationalTime.1` timelines interoperable with DaVinci Resolve, Premiere Pro, and Blender VSE without pulling C++/Python native bindings (~35 MB savings).
 
-### alanhuang67 / beatcut
-- **Repository:** https://github.com/alanhuang67/beatcut
-- **Evaluated Commit:** `036c4cb0d169` (2026-05-05)
-- **License:** **AGPL-3.0**
-- **Decision:** **NOT copied or linked.** Strong copyleft (AGPL-3.0) conflicts with CINEMA AI's private/proprietary distribution model. Only high-level published concepts (scene-fit scoring, multi-version outputs) were independently engineered from scratch in `SceneFitScorer.kt`.
+### AcademySoftwareFoundation / OpenColorIO — **CONCEPTUAL COLOR SCIENCE**
+- **Repository:** https://github.com/AcademySoftwareFoundation/OpenColorIO
+- **License:** BSD-3-Clause
+- **Usage:** Independent GLSL implementation of filmic shoulder highlight roll-off, shadow toe lifting, and 3D `.cube` tetrahedral/trilinear sampling inside `CinematicShaderEffect.kt` (zero OCIO C++ library bloat).
 
-### parkmays / videohighlighter
-- **Repository:** https://github.com/parkmays/videohighlighter
-- **Evaluated Commit:** `eaff178fd25f` (2026-11-14)
-- **License:** **AGPL-3.0**
-- **Decision:** **NOT copied or linked.** AGPL-3.0 incompatibility + requires desktop Ollama server runtime unsuitable for offline Android devices.
+---
 
-### soCzech / TransNetV2
-- **Repository:** https://github.com/soCzech/TransNetV2
-- **Evaluated Commit:** `85cef72af9a9` (2021-07-28)
-- **Code License:** MIT
-- **Model Weights License:** Not separately licensed under an explicit commercial weights grant; trained on RAI/BBC/ClipShots research datasets.
-- **Decision:** **NOT bundled.** TensorFlow/PyTorch weights and mobile inference overhead (~120–250 MB runtime) are excessive for this lightweight ~25 MB offline Android APK without verified commercial weight licensing. Retained classical HSV+Adaptive `ShotDetectionEngine.kt` instead.
+## 2. Evaluated & Deliberately NOT Bundled (License / Size / Android Compatibility)
 
-### Zulko / moviepy
-- **Repository:** https://github.com/Zulko/moviepy
-- **Evaluated Commit:** `211e4b15f6ce` (2026-08-26)
-- **License:** MIT
-- **Decision:** **NOT bundled.** Python CPU rendering is significantly slower and heavier than Android's hardware-accelerated `Media3 Transformer` + OpenGL ES2 `CinematicShaderEffect` already powering CINEMA AI.
+| Repository | License | Why NOT Bundled in ~25 MB Offline Android APK |
+|---|---|---|
+| **FFmpeg / FFmpeg** | LGPL-2.1+ / GPL-2.0+ (if `libx264` enabled) | Prebuilt `libx264` triggers GPL obligations + adds **30–70 MB** across ABIs + slower CPU encode than hardware `MediaCodec` + `Media3 Transformer`. |
+| **opencv / opencv** | Apache-2.0 | Full Android SDK adds **40–90 MB** across ABIs. Native Android `Bitmap` + `FaceDetector` + `ShotDetectionEngine` cover all current frame metrics in <10 KB. |
+| **google-ai-edge / mediapipe** | Apache-2.0 | Bundling vision models adds **15–45 MB** + extra native libs. Deferred as optional future plug-in pack only when users opt in. |
+| **JorenSix / TarsosDSP** | GPL-3.0 | **GPL-3.0 copyleft** is incompatible with proprietary/private distribution. Our `MusicBeatAnalyzer.kt` performs native `MediaCodec` PCM RMS/onset/autocorrelation BPM detection cleanly in Kotlin. |
+| **xiph / rnnoise** | BSD-3-Clause | Requires NDK C compilation + 48kHz-locked frame buffering; lightweight wind HPF (95Hz), soft noise gate & loudness limiter already run in real time inside `AudioEnhancerProcessor.kt`. |
+| **librosa / librosa** | ISC | **Python-only** scientific library requiring NumPy/SciPy/LLVM — cannot run natively inside an offline Kotlin APK. |
+| **mltframework / mlt** | LGPL-2.1+ | Desktop C++ multimedia framework designed for Shotcut/Kdenlive; heavy cross-compilation overhead and redundant with hardware-accelerated `Media3 Transformer`. |
+| **alanhuang67 / beatcut** | **AGPL-3.0** | Strong copyleft incompatibility; NOT copied. Concepts independently written in `SceneFitScorer.kt`. |
+| **parkmays / videohighlighter** | **AGPL-3.0** | Strong copyleft + requires desktop Ollama server; NOT copied. |
+| **soCzech / TransNetV2** | MIT (code) / Unverified weights | Research-dataset weights lack explicit commercial grant + ~120–250 MB runtime overhead. |
+| **Zulko / moviepy** | MIT | Python CPU rendering is vastly slower than Android GPU `Media3 Transformer` + OpenGL ES 2.0. |

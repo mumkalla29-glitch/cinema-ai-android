@@ -69,7 +69,7 @@ class MusicBeatAnalyzer(private val context: Context) {
             val bufInfo = MediaCodec.BufferInfo()
             var inputDone = false
             var outputDone = false
-            val maxDecodeUs = 32_000_000L // decode first 32s for instant beat detection
+            val maxDecodeUs = 60_000_000L // V11.0: decode up to 60s for accurate phone-music beat & drop analysis
 
             try {
                 while (!outputDone) {

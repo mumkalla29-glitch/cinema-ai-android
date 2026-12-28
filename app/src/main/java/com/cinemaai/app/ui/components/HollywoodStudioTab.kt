@@ -337,6 +337,7 @@ fun HollywoodStudioTab(
                 LabeledSlider("Lens Flare (للقطات البطلة)", "${(fx.lensFlareAmount * 100).toInt()}%", fx.lensFlareAmount, 0f..0.40f) { vm.updateShaderFx(fx.copy(lensFlareAmount = it)) }
                 LabeledSlider("Depth of Field (عزل لطيف للأطراف)", "${(fx.dofSoftness * 100).toInt()}%", fx.dofSoftness, 0f..0.45f) { vm.updateShaderFx(fx.copy(dofSoftness = it)) }
                 LabeledSlider("Selective Color (إبراز الألوان الغنية)", "${(fx.selectiveColorBoost * 100).toInt()}%", fx.selectiveColorBoost, 0f..0.45f) { vm.updateShaderFx(fx.copy(selectiveColorBoost = it)) }
+                LabeledSlider("Highlight Roll-Off (تدرّج سينمائي للسطوع والظلال)", "${(fx.highlightRollOff * 100).toInt()}%", fx.highlightRollOff, 0f..0.85f) { vm.updateShaderFx(fx.copy(highlightRollOff = it)) }
             }
         }
 

@@ -1336,6 +1336,15 @@ object HollywoodAiDirectorEngine {
         val sameSourceAdj = (1 until shots.size).count { shots[it].clipId == shots[it - 1].clipId && shots[it].subShotIndex == shots[it - 1].subShotIndex }
         q.add(CriticQuestionResult("هل هناك تكرار غير مبرر؟", dupInFinal == 0 && sameSourceAdj == 0, if (dupInFinal == 0 && sameSourceAdj == 0) "لا توجد لقطات مكررة أو متلاصقة من نفس اللحظة." else "مكررة: $dupInFinal • متلاصقة: $sameSourceAdj."))
 
+        // V11.0 14th Critic Check: Black / dead frames at start or end of clips!
+        val untrimmedBlack = shots.count { d ->
+            val a = analyses.firstOrNull { it.clipId == d.clipId }
+            val headBad = (a?.deadHeadMs ?: 0L) > 0L && d.trimStartMs < (a?.deadHeadMs ?: 0L) - 100L
+            val tailBad = (a?.deadTailMs ?: 0L) > 0L && d.trimEndMs > d.sourceDurationMs - (a?.deadTailMs ?: 0L) + 100L
+            headBad || tailBad
+        }
+        q.add(CriticQuestionResult("هل توجد إطارات سوداء أو ميتة؟", untrimmedBlack == 0, if (untrimmedBlack == 0) "تم قص الإطارات السوداء/الضبابية من الأطراف بنجاح." else "يوجد $untrimmedBlack لقطات قد تبدأ أو تنتهي بإطار داكن/ميت."))
+
         val passed = q.count { it.passed }
         val score = ((passed.toFloat() / q.size) * 100f).roundToInt().coerceIn(10, 98)
         return score to q

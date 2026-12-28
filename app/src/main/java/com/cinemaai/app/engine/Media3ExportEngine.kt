@@ -192,7 +192,8 @@ class Media3ExportEngine(private val context: Context) {
                     dofSoftness = if (plan.enableFilmLook) plan.shaderFx.dofSoftness else 0f,
                     selectiveColorBoost = if (decision.styleId != CinematicStyle.CLEAN_NATURAL.id) plan.shaderFx.selectiveColorBoost else 0f,
                     outgoingTransitionKind = decision.outgoingTransitionKind,
-                    outgoingTransitionDurationUs = decision.outgoingTransitionDurationMs * 1000L
+                    outgoingTransitionDurationUs = decision.outgoingTransitionDurationMs * 1000L,
+                    highlightRollOff = if (plan.enableColorGrading) plan.shaderFx.highlightRollOff else 0f
                 )
             )
 
@@ -650,7 +651,25 @@ class Media3ExportEngine(private val context: Context) {
     fun resolveMusicUri(plan: EditPlan): Uri? {
         return when (plan.musicTrack) {
             BuiltinMusicTrack.NONE -> null
-            BuiltinMusicTrack.CUSTOM -> plan.musicUriString?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
+            BuiltinMusicTrack.CUSTOM -> {
+                val rawStr = plan.musicUriString?.takeIf { it.isNotBlank() } ?: return null
+                val parsed = Uri.parse(rawStr)
+                if (parsed.scheme == "content") {
+                    try {
+                        val cacheDir = File(context.cacheDir, "audio_cache").apply { mkdirs() }
+                        val hash = Integer.toHexString(rawStr.hashCode())
+                        val cached = File(cacheDir, "custom_music_$hash.audio")
+                        if (!cached.exists() || cached.length() < 1024L) {
+                            context.contentResolver.openInputStream(parsed)?.use { inp ->
+                                cached.outputStream().use { out -> inp.copyTo(out) }
+                            }
+                        }
+                        if (cached.exists() && cached.length() >= 1024L) Uri.fromFile(cached) else parsed
+                    } catch (_: Exception) {
+                        parsed
+                    }
+                } else parsed
+            }
             else -> {
                 val resName = plan.musicTrack.rawResName
                 val resId = context.resources.getIdentifier(resName, "raw", context.packageName)

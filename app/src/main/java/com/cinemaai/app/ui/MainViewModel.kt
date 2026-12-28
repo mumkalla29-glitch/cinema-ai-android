@@ -448,7 +448,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ---- Music Library & Beat Sync ----
     fun selectMusicUri(uri: Uri) {
         viewModelScope.launch {
-            val (name, _) = withContext(Dispatchers.IO) { inspector.inspectAudioDuration(uri) }
+            val (name, _, analyzed) = withContext(Dispatchers.IO) {
+                val (n, dur) = inspector.inspectAudioDuration(uri)
+                val ma = musicAnalyzer.analyzeTrack(uri, uri.toString(), 100)
+                Triple(n, dur, ma)
+            }
+            _musicAnalysis.value = analyzed
             updateSettings(
                 _settings.value.copy(
                     musicTrack = BuiltinMusicTrack.CUSTOM,
@@ -458,8 +463,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     musicExplicitlyPinned = true
                 )
             )
-            analyzeSelectedMusicInBackground(BuiltinMusicTrack.CUSTOM, uri.toString())
-            _toastMessage.value = "تم اختيار الموسيقى: $name"
+            // V11.0 FIX: Rebuild the entire AI Director timeline immediately to match the chosen phone song!
+            rebuildPlanIfAnalyzed()
+            _toastMessage.value = "تم تحليل «$name» (${analyzed.bpm} BPM • الذروة ${analyzed.dropTimestampMs / 1000}ث) وإعادة تخطيط المونتاج لتزامنها!"
         }
     }
 
@@ -486,8 +492,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 musicExplicitlyPinned = true
             )
         )
-        analyzeSelectedMusicInBackground(track, null)
-        rebuildPlanIfAnalyzed()
+        analyzeSelectedMusicInBackground(track, null, rebuildOnFinish = true)
     }
 
     fun toggleFavoriteTrack(trackId: String) {
@@ -514,21 +519,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun analyzeSelectedMusicInBackground(track: BuiltinMusicTrack, customUri: String?) {
+    private fun analyzeSelectedMusicInBackground(track: BuiltinMusicTrack, customUri: String?, rebuildOnFinish: Boolean = false) {
         if (track == BuiltinMusicTrack.NONE) {
             _musicAnalysis.value = null
+            if (rebuildOnFinish) rebuildPlanIfAnalyzed()
             return
         }
-        viewModelScope.launch(Dispatchers.IO) {
-            val uri: Uri? = if (track == BuiltinMusicTrack.CUSTOM) {
-                customUri?.takeIf { it.startsWith("content://") || it.startsWith("file://") }?.let { Uri.parse(it) }
-            } else {
-                val resId = getApplication<Application>().resources.getIdentifier(track.rawResName, "raw", getApplication<Application>().packageName)
-                if (resId != 0) Uri.parse("android.resource://${getApplication<Application>().packageName}/$resId") else null
+        viewModelScope.launch {
+            val ma = withContext(Dispatchers.IO) {
+                val uri: Uri? = if (track == BuiltinMusicTrack.CUSTOM) {
+                    customUri?.takeIf { it.startsWith("content://") || it.startsWith("file://") }?.let { Uri.parse(it) }
+                } else {
+                    val resId = getApplication<Application>().resources.getIdentifier(track.rawResName, "raw", getApplication<Application>().packageName)
+                    if (resId != 0) Uri.parse("android.resource://${getApplication<Application>().packageName}/$resId") else null
+                }
+                uri?.let { musicAnalyzer.analyzeTrack(it, it.toString(), track.bpmHint.ifZero(100)) }
             }
-            if (uri != null) {
-                val ma = musicAnalyzer.analyzeTrack(uri, uri.toString(), track.bpmHint.ifZero(100))
+            if (ma != null) {
                 _musicAnalysis.value = ma
+                if (rebuildOnFinish) rebuildPlanIfAnalyzed()
             }
         }
     }

@@ -538,6 +538,7 @@ fun ExportAndProfileStudioTab(
     val context = LocalContext.current
     var showJson by remember { mutableStateOf(false) }
     var showAudit by remember { mutableStateOf(true) }
+    var showOtio by remember { mutableStateOf(false) }
     var geminiDraft by remember { mutableStateOf("") }
     var jamendoDraft by remember { mutableStateOf("") }
     var freesoundDraft by remember { mutableStateOf("") }
@@ -588,7 +589,7 @@ fun ExportAndProfileStudioTab(
                     }
                     Text(res.plan.privacyNoteAr, fontSize = 11.sp, color = CinemaSuccess)
                     Text(res.plan.directorSummaryAr, fontSize = 11.sp, color = CinemaMuted)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(
                             onClick = {
                                 val share = Intent(Intent.ACTION_SEND).apply {
@@ -601,20 +602,31 @@ fun ExportAndProfileStudioTab(
                             modifier = Modifier.weight(1f),
                             colors = ButtonDefaults.buttonColors(containerColor = CinemaAccent, contentColor = Color.Black)
                         ) {
-                            Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text("مشاركة", fontWeight = FontWeight.Bold)
+                            Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("مشاركة", fontWeight = FontWeight.Bold, fontSize = 11.sp)
                         }
-                        OutlinedButton(onClick = { showAudit = !showAudit }) {
-                            Text(if (showAudit) "إخفاء السجل" else "سجل التنفيذ", fontSize = 11.sp)
+                        OutlinedButton(onClick = { showAudit = !showAudit }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                            Text(if (showAudit) "إخفاء السجل" else "سجل", fontSize = 10.sp)
                         }
-                        OutlinedButton(onClick = { showJson = !showJson }) {
-                            Text(if (showJson) "إخفاء JSON" else "JSON", fontSize = 11.sp)
+                        OutlinedButton(onClick = { showOtio = !showOtio }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                            Text("OTIO", fontSize = 10.sp)
+                        }
+                        OutlinedButton(onClick = { showJson = !showJson }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                            Text("EDL", fontSize = 10.sp)
                         }
                     }
                     if (showAudit && !res.verificationReport?.renderAuditLogAr.isNullOrBlank()) {
                         Box(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(CinemaSurfaceDeep).padding(10.dp)) {
                             Text(res.verificationReport?.renderAuditLogAr.orEmpty(), fontSize = 9.sp, color = CinemaAccentBright, lineHeight = 13.sp)
+                        }
+                    }
+                    if (showOtio) {
+                        val otioText = remember(res.plan.edlHash) {
+                            com.cinemaai.app.engine.OpenTimelineExporter.exportOtioJson(res.plan)
+                        }
+                        Box(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(CinemaSurfaceDeep).padding(10.dp)) {
+                            Text(otioText, fontSize = 9.sp, color = CinemaSuccess, lineHeight = 13.sp)
                         }
                     }
                     if (showJson && lastPlanJson.isNotBlank()) {

@@ -186,7 +186,8 @@ data class AdvancedShaderFxConfig(
     val selectiveColorBoost: Float = 0.18f,  // subtle accent richness without clipping skin
     val grainAmount: Float = 0.024f,         // organic film grain
     val vignetteAmount: Float = 0.38f,       // cinema corner darkening
-    val anamorphicTint: Float = 0.10f        // subtle cool edge / warm core cinema depth
+    val anamorphicTint: Float = 0.10f,       // subtle cool edge / warm core cinema depth
+    val highlightRollOff: Float = 0.38f      // V11.0 DaVinci/OCIO-inspired soft highlight shoulder + shadow toe
 )
 
 /**
