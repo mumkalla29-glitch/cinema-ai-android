@@ -129,6 +129,33 @@ object LutLibraryEngine {
     }
 
     /**
+     * V9.0: Maps EVERY built-in CinematicStyle to a real bundled 3D .cube LUT file in assets/luts/
+     * so hardware GPU color grading ALWAYS executes real 3D LUT color science on every MP4 frame!
+     */
+    fun defaultAssetLutRefForStyle(style: CinematicStyle): String? {
+        val id = when (style) {
+            CinematicStyle.TEAL_ORANGE -> "lut_teal_orange"
+            CinematicStyle.CINEMATIC_WARM -> "lut_kodak"
+            CinematicStyle.WEDDING_LUXURY -> "lut_wed_lux"
+            CinematicStyle.GOLDEN_HOUR -> "lut_sunset"
+            CinematicStyle.TROPICAL_NATURE -> "lut_tropical"
+            CinematicStyle.OCEAN_BLUE -> "lut_ocean"
+            CinematicStyle.DESERT_CINEMA -> "lut_desert"
+            CinematicStyle.MOODY_CINEMATIC -> "lut_trv_moody"
+            CinematicStyle.FILM_LOOK -> "lut_film_print"
+            CinematicStyle.VINTAGE_FILM -> "lut_vintage"
+            CinematicStyle.URBAN_NIGHT -> "lut_ngt_street"
+            CinematicStyle.INDOOR_SOFT_LIGHT -> "lut_ind_warm"
+            CinematicStyle.DOCUMENTARY_LOOK -> "lut_mountain"
+            CinematicStyle.BW_CLASSIC -> "lut_com_bw"
+            CinematicStyle.CLEAN_NATURAL -> "lut_nat_land"
+            CinematicStyle.AUTO -> "lut_anamorphic"
+            CinematicStyle.CUSTOM_LUT -> return null
+        }
+        return "asset://luts/$id.cube"
+    }
+
+    /**
      * Load a REAL 3D LUT from either bundled asset://luts/<id>.cube, file://, or absolute path!
      */
     fun parseLutFromRef(context: Context, pathOrUri: String): CubeLutParser.ParsedLut? {

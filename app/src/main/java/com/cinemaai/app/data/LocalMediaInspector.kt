@@ -16,6 +16,16 @@ data class SampledFrame(
     val bitmap: Bitmap
 )
 
+data class ClipAudioProfile(
+    val hasAudio: Boolean,
+    val rms: Float,
+    val modulationCv: Float,
+    val zcr: Float,
+    val noiseScore: Int,
+    val hasDialogueLikely: Boolean,
+    val reasonAr: String
+)
+
 class LocalMediaInspector(private val context: Context) {
 
     private val thumbDir = File(context.cacheDir, "thumbnails").apply { mkdirs() }
@@ -146,22 +156,165 @@ class LocalMediaInspector(private val context: Context) {
         return name to dur
     }
 
-    fun sampleFramesForAnalysis(uri: Uri, durationMs: Long, count: Int = 5, maxEdge: Int = 320): List<SampledFrame> {
+    /**
+     * V9.0: Real lightweight on-device audio classifier for every imported video clip!
+     * Decodes up to ~6 seconds of PCM16 to distinguish:
+     * - Silent / very quiet clip → safe to auto-mute
+     * - Steady wind / traffic / ambient hum (low envelope modulation or very low/high ZCR) → auto-mute
+     * - Likely human dialogue / laughter / clear event audio (modulated mid-band energy) → keep + duck music!
+     */
+    fun analyzeClipAudio(uri: Uri, hasAudioHint: Boolean): ClipAudioProfile {
+        if (!hasAudioHint) {
+            return ClipAudioProfile(false, 0f, 0f, 0f, 0, false, "بدون مسار صوتي أصلي")
+        }
+        val extractor = android.media.MediaExtractor()
+        val hopRms = mutableListOf<Float>()
+        var zcCount = 0L
+        var sampleCount = 0L
+        var sampleRate = 44100
+        var channels = 1
+
+        try {
+            extractor.setDataSource(context, uri, null)
+            var trackIdx = -1
+            var fmt: android.media.MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val f = extractor.getTrackFormat(i)
+                if (f.getString(android.media.MediaFormat.KEY_MIME).orEmpty().startsWith("audio/")) {
+                    trackIdx = i; fmt = f; break
+                }
+            }
+            if (trackIdx < 0 || fmt == null) {
+                return ClipAudioProfile(false, 0f, 0f, 0f, 0, false, "لا يوجد مسار صوتي قابل للفك")
+            }
+            extractor.selectTrack(trackIdx)
+            val mime = fmt.getString(android.media.MediaFormat.KEY_MIME)!!
+            sampleRate = if (fmt.containsKey(android.media.MediaFormat.KEY_SAMPLE_RATE)) fmt.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE) else 44100
+            channels = if (fmt.containsKey(android.media.MediaFormat.KEY_CHANNEL_COUNT)) fmt.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT) else 1
+            val hopSize = (sampleRate / 20).coerceAtLeast(256) // 50ms hops
+
+            val codec = android.media.MediaCodec.createDecoderByType(mime)
+            codec.configure(fmt, null, null, 0)
+            codec.start()
+            val info = android.media.MediaCodec.BufferInfo()
+            var inDone = false
+            var outDone = false
+            var accSq = 0.0
+            var accN = 0
+            var prevSign = 0
+            val maxDecodeUs = 6_000_000L
+
+            try {
+                while (!outDone) {
+                    if (!inDone) {
+                        val inIdx = codec.dequeueInputBuffer(5000L)
+                        if (inIdx >= 0) {
+                            val buf = codec.getInputBuffer(inIdx)!!
+                            val read = extractor.readSampleData(buf, 0)
+                            if (read < 0 || extractor.sampleTime > maxDecodeUs) {
+                                codec.queueInputBuffer(inIdx, 0, 0, 0L, android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                inDone = true
+                            } else {
+                                codec.queueInputBuffer(inIdx, 0, read, extractor.sampleTime, 0)
+                                extractor.advance()
+                            }
+                        }
+                    }
+                    val outIdx = codec.dequeueOutputBuffer(info, 5000L)
+                    if (outIdx >= 0) {
+                        val outBuf = codec.getOutputBuffer(outIdx)
+                        if (outBuf != null && info.size > 0) {
+                            outBuf.position(info.offset)
+                            outBuf.limit(info.offset + info.size)
+                            val frameBytes = channels * 2
+                            while (outBuf.remaining() >= frameBytes) {
+                                var mono = 0f
+                                for (c in 0 until channels) mono += outBuf.short.toFloat() / 32768f
+                                mono /= channels.toFloat()
+                                val sign = if (mono >= 0f) 1 else -1
+                                if (prevSign != 0 && sign != prevSign) zcCount++
+                                prevSign = sign
+                                sampleCount++
+                                accSq += (mono * mono)
+                                accN++
+                                if (accN >= hopSize) {
+                                    hopRms.add(kotlin.math.sqrt(accSq / accN).toFloat())
+                                    accSq = 0.0
+                                    accN = 0
+                                }
+                            }
+                        }
+                        codec.releaseOutputBuffer(outIdx, false)
+                        if ((info.flags and android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outDone = true
+                    } else if (outIdx == android.media.MediaCodec.INFO_TRY_AGAIN_LATER && inDone) {
+                        outDone = true
+                    }
+                }
+            } finally {
+                runCatching { codec.stop() }
+                runCatching { codec.release() }
+            }
+        } catch (_: Exception) {
+            return ClipAudioProfile(true, 0f, 0f, 0f, 50, false, "تعذّر فحص الصوت — كتم وقائي لإبراز الموسيقى")
+        } finally {
+            runCatching { extractor.release() }
+        }
+
+        if (hopRms.size < 4 || sampleCount == 0L) {
+            return ClipAudioProfile(true, 0f, 0f, 0f, 0, false, "مقطع صوتي صامت أو قصير جدًا — مكتوم")
+        }
+
+        val meanRms = hopRms.average().toFloat()
+        val variance = hopRms.map { (it - meanRms) * (it - meanRms) }.average()
+        val stdRms = kotlin.math.sqrt(variance).toFloat()
+        val cv = if (meanRms > 0.004f) (stdRms / meanRms).coerceIn(0f, 3f) else 0f
+        val zcr = (zcCount.toFloat() / sampleCount.toFloat()).coerceIn(0f, 1f)
+
+        // Speech-like signature: audible (RMS >= 0.028), syllabic modulation (CV >= 0.48), mid-band ZCR (0.035..0.24)
+        val isDialogue = meanRms >= 0.028f && cv >= 0.48f && zcr in 0.035f..0.24f
+        val isSteadyNoise = meanRms >= 0.025f && cv < 0.35f
+        val noiseScore = when {
+            isSteadyNoise && zcr < 0.04f -> 82 // wind / road rumble
+            isSteadyNoise -> 68 // steady ambient hum / crowd
+            meanRms < 0.015f -> 10
+            else -> ((1f - cv.coerceIn(0f, 1f)) * 55f).toInt().coerceIn(5, 85)
+        }
+        val reason = when {
+            isDialogue -> "اكتُشف نمط كلام/تفاعل بشري (RMS ${"%.2f".format(meanRms)} • CV ${"%.2f".format(cv)}) — مُبقى مع خفض الموسيقى"
+            meanRms < 0.018f -> "صوت خافت جدًا (RMS ${"%.2f".format(meanRms)}) — مكتوم تلقائيًا"
+            isSteadyNoise && zcr < 0.04f -> "ضوضاء رياح/اهتزاز مستمرة — مكتوم تلقائيًا"
+            isSteadyNoise -> "ضجيج محيطي ثابت غير ضروري — مكتوم تلقائيًا"
+            else -> "أصوات خلفية دون كلام واضح — مكتوم لإبقاء الموسيقى متصلة"
+        }
+        return ClipAudioProfile(true, meanRms, cv, zcr, noiseScore, isDialogue, reason)
+    }
+
+    /**
+     * V9.0: Fixed frame sampling cap! Actually honors caller's requested count (up to 18 frames)
+     * so ShotDetectionEngine sees real mid-clip scene cuts instead of being starved at 8 frames.
+     */
+    fun sampleFramesForAnalysis(uri: Uri, durationMs: Long, count: Int = 10, maxEdge: Int = 320): List<SampledFrame> {
         val frames = mutableListOf<SampledFrame>()
         val safeDur = durationMs.coerceAtLeast(500L)
         val actualCount = when {
-            safeDur < 3000L -> 2
-            safeDur < 7000L -> 4
-            safeDur < 15000L -> 6
-            else -> count.coerceIn(5, 8)
+            safeDur < 3000L -> count.coerceIn(3, 4)
+            safeDur < 7000L -> count.coerceIn(5, 8)
+            safeDur < 15000L -> count.coerceIn(8, 12)
+            else -> count.coerceIn(10, 18)
         }
         val retriever = MediaMetadataRetriever()
+        val useExactSeek = safeDur <= 18_000L
         try {
             retriever.setDataSource(context, uri)
             for (i in 0 until actualCount) {
                 val tMs = (((i + 0.5) / actualCount) * safeDur).toLong()
                     .coerceIn(50L, (safeDur - 80L).coerceAtLeast(50L))
-                val bmp = retriever.getFrameAtTime(tMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                val bmp = if (useExactSeek) {
+                    retriever.getFrameAtTime(tMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
+                        ?: retriever.getFrameAtTime(tMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                } else {
+                    retriever.getFrameAtTime(tMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                }
                 if (bmp != null) {
                     val scaled = scaleDownBitmap(bmp, maxEdge)
                     if (scaled !== bmp) bmp.recycle()
@@ -178,6 +331,38 @@ class LocalMediaInspector(private val context: Context) {
             }
         }
         return frames
+    }
+
+    /**
+     * V9.0: Measures average brightness (0..255) & HSV saturation (0..100) from a sampled video frame
+     * for real on-device Before vs After color-grade verification!
+     */
+    fun measureBitmapLumaSat(bmp: Bitmap): Pair<Float, Float> {
+        val w = bmp.width
+        val h = bmp.height
+        val sx = (w / 16).coerceAtLeast(1)
+        val sy = (h / 16).coerceAtLeast(1)
+        var lumaSum = 0.0
+        var satSum = 0.0
+        var n = 0
+        var y = 0
+        while (y < h) {
+            var x = 0
+            while (x < w) {
+                val px = bmp.getPixel(x, y)
+                val r = android.graphics.Color.red(px)
+                val g = android.graphics.Color.green(px)
+                val b = android.graphics.Color.blue(px)
+                lumaSum += 0.299 * r + 0.587 * g + 0.114 * b
+                val mx = maxOf(r, g, b).toFloat()
+                val mn = minOf(r, g, b).toFloat()
+                if (mx > 1f) satSum += ((mx - mn) / mx) * 100f
+                n++
+                x += sx
+            }
+            y += sy
+        }
+        return if (n == 0) 0f to 0f else (lumaSum / n).toFloat() to (satSum / n).toFloat()
     }
 
     fun cleanupThumbnail(path: String?) {

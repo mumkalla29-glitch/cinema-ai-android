@@ -20,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -92,33 +93,57 @@ fun ColorAndAudioStudioTab(
                     }
                 }
             ) {
-                // Before / After visual preview on first clip thumbnail
+                // REAL pixel-by-pixel Before / After 3D .cube LUT preview on first clip thumbnail!
                 clips.firstOrNull()?.thumbnailPath?.let { path ->
+                    val lutPreviewBmp by produceState<android.graphics.Bitmap?>(
+                        initialValue = null,
+                        key1 = path,
+                        key2 = settings.style to settings.customLutUriString,
+                        key3 = settings.lutStrength
+                    ) {
+                        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            runCatching {
+                                val src = android.graphics.BitmapFactory.decodeFile(path) ?: return@runCatching null
+                                val ref = if (settings.style == CinematicStyle.CUSTOM_LUT && !settings.customLutUriString.isNullOrBlank()) {
+                                    settings.customLutUriString
+                                } else {
+                                    com.cinemaai.app.engine.LutLibraryEngine.defaultAssetLutRefForStyle(settings.style)
+                                }
+                                if (ref.isNullOrBlank()) return@runCatching null
+                                val parsed = com.cinemaai.app.engine.LutLibraryEngine.parseLutFromRef(context, ref) ?: return@runCatching null
+                                val graded = com.cinemaai.app.engine.LutLibraryEngine.applyLutToBitmapPreview(src, parsed, settings.lutStrength)
+                                parsed.atlasBitmap.recycle()
+                                src.recycle()
+                                graded
+                            }.getOrNull()
+                        }
+                    }
                     Box(
-                        modifier = Modifier.fillMaxWidth().height(110.dp).clip(RoundedCornerShape(12.dp)).background(Color.Black)
+                        modifier = Modifier.fillMaxWidth().height(130.dp).clip(RoundedCornerShape(12.dp)).background(Color.Black)
                             .clickable { compareBeforeAfter = !compareBeforeAfter }
                     ) {
-                        AsyncImage(
-                            model = File(path),
-                            contentDescription = "معاينة التلوين",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                        if (!compareBeforeAfter) {
-                            Box(
-                                modifier = Modifier.fillMaxSize().background(
-                                    Brush.horizontalGradient(
-                                        settings.style.gradientColors.map { Color(it).copy(alpha = 0.34f * settings.lutStrength) }
-                                    )
-                                )
+                        if (!compareBeforeAfter && lutPreviewBmp != null) {
+                            androidx.compose.foundation.Image(
+                                bitmap = lutPreviewBmp!!.asImageBitmap(),
+                                contentDescription = "معاينة 3D LUT حقيقية",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            AsyncImage(
+                                model = File(path),
+                                contentDescription = "معاينة قبل التلوين",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
                             )
                         }
                         Box(
                             modifier = Modifier.align(Alignment.BottomStart).padding(8.dp).clip(RoundedCornerShape(99.dp))
-                                .background(Color(0xBB000000)).padding(horizontal = 10.dp, vertical = 3.dp)
+                                .background(Color(0xCC000000)).padding(horizontal = 10.dp, vertical = 3.dp)
                         ) {
                             Text(
-                                if (compareBeforeAfter) "قبل التلوين (اضغط للمقارنة)" else "بعد: ${settings.style.labelAr} (${(settings.lutStrength * 100).toInt()}%)",
+                                if (compareBeforeAfter) "قبل التلوين الأصلي (اضغط للمقارنة)"
+                                else "بعد (3D .CUBE حقيقي): ${settings.style.labelAr} (${(settings.lutStrength * 100).toInt()}%)",
                                 fontSize = 10.sp, color = CinemaAccentBright, fontWeight = FontWeight.Bold
                             )
                         }
@@ -302,7 +327,8 @@ fun ColorAndAudioStudioTab(
                 LabeledSlider("مسار الصوت الأصلي", "${(settings.originalVolume * 100).toInt()}%", settings.originalVolume) { vm.setOriginalVolume(it) }
                 LabeledSlider("مسار المؤثرات (Whoosh/Riser/Impact)", "${(settings.sfxVolume * 100).toInt()}%", settings.sfxVolume) { vm.setSfxVolume(it) }
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    item { FilterChip(selected = settings.keepOriginalAudio, onClick = { vm.setKeepOriginalAudio(!settings.keepOriginalAudio) }, label = { Text("الصوت الأصلي", fontSize = 11.sp) }) }
+                    item { FilterChip(selected = settings.autoMuteNonDialogue, onClick = { vm.setAutoMuteNonDialogue(!settings.autoMuteNonDialogue) }, label = { Text("كتم الضجيج تلقائيًا (إبقاء الحوار فقط)", fontSize = 11.sp) }) }
+                    item { FilterChip(selected = settings.keepOriginalAudio, onClick = { vm.setKeepOriginalAudio(!settings.keepOriginalAudio) }, label = { Text("السماح بالصوت الأصلي", fontSize = 11.sp) }) }
                     item { FilterChip(selected = settings.enableAudioDucking, onClick = { vm.setEnableAudioDucking(!settings.enableAudioDucking) }, label = { Text("Audio Ducking", fontSize = 11.sp) }) }
                     item { FilterChip(selected = settings.enableWindReduction, onClick = { vm.setEnableWindReduction(!settings.enableWindReduction) }, label = { Text("تقليل الرياح", fontSize = 11.sp) }) }
                     item { FilterChip(selected = settings.enableAudioEnhance, onClick = { vm.setEnableAudioEnhance(!settings.enableAudioEnhance) }, label = { Text("وضوح الكلام", fontSize = 11.sp) }) }
@@ -511,6 +537,7 @@ fun ExportAndProfileStudioTab(
 ) {
     val context = LocalContext.current
     var showJson by remember { mutableStateOf(false) }
+    var showAudit by remember { mutableStateOf(true) }
     var geminiDraft by remember { mutableStateOf("") }
     var jamendoDraft by remember { mutableStateOf("") }
     var freesoundDraft by remember { mutableStateOf("") }
@@ -541,9 +568,15 @@ fun ExportAndProfileStudioTab(
                         ) {
                             Text(ver.summaryAr, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = if (ver.verified) CinemaSuccess else CinemaWarning)
                         }
+                        if (ver.musicTrackUsedAr.isNotBlank() || !ver.lutRefUsed.isNullOrBlank()) {
+                            Text(
+                                "الموسيقى: ${ver.musicTrackUsedAr}\nLUT الفعلي: ${ver.lutRefUsed ?: "GLSL"}${if (ver.colorDeltaMeasured >= 0f) " • قياس السطوع: ${"%.1f".format(ver.rawAvgLuma)}→${"%.1f".format(ver.exportAvgLuma)} | التشبع: ${"%.1f".format(ver.rawAvgSat)}→${"%.1f".format(ver.exportAvgSat)}" else ""}",
+                                fontSize = 10.sp, color = CinemaMuted, lineHeight = 14.sp
+                            )
+                        }
                     }
                     Text(
-                        "البصمة المنفَّذة: ${res.plan.appliedDnaLabelAr} • إعادة ترتيب ذكية: ${if (res.plan.reorderedFromImport) "نعم ✓" else "متسلسل"} • لقطات فرعية مستخرجة: +${res.plan.multiShotCount} • الموسيقى: ${res.plan.musicLoopModeAr} • EDL: #${res.plan.edlHash}",
+                        "البصمة المنفَّذة: ${res.plan.appliedDnaLabelAr} • إعادة ترتيب ذكية: ${if (res.plan.reorderedFromImport) "نعم ✓" else "متسلسل"} • لقطات فرعية مستخرجة: +${res.plan.multiShotCount} • EDL: #${res.plan.edlHash}",
                         fontSize = 10.sp, color = CinemaAccentBright, lineHeight = 14.sp
                     )
                     if (res.plan.appliedAcademySourcesAr.isNotEmpty()) {
@@ -568,8 +601,16 @@ fun ExportAndProfileStudioTab(
                             Spacer(Modifier.width(5.dp))
                             Text("مشاركة", fontWeight = FontWeight.Bold)
                         }
+                        OutlinedButton(onClick = { showAudit = !showAudit }) {
+                            Text(if (showAudit) "إخفاء السجل" else "سجل التنفيذ", fontSize = 11.sp)
+                        }
                         OutlinedButton(onClick = { showJson = !showJson }) {
-                            Text(if (showJson) "إخفاء JSON" else "خطة JSON", fontSize = 12.sp)
+                            Text(if (showJson) "إخفاء JSON" else "JSON", fontSize = 11.sp)
+                        }
+                    }
+                    if (showAudit && !res.verificationReport?.renderAuditLogAr.isNullOrBlank()) {
+                        Box(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(CinemaSurfaceDeep).padding(10.dp)) {
+                            Text(res.verificationReport?.renderAuditLogAr.orEmpty(), fontSize = 9.sp, color = CinemaAccentBright, lineHeight = 13.sp)
                         }
                     }
                     if (showJson && lastPlanJson.isNotBlank()) {

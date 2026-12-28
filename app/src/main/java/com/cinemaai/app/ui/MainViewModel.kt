@@ -422,6 +422,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setOriginalVolume(v: Float) { updateSettings(_settings.value.copy(originalVolume = v.coerceIn(0f, 1f))); rebuildPlanIfAnalyzed() }
     fun setSfxVolume(v: Float) { updateSettings(_settings.value.copy(sfxVolume = v.coerceIn(0f, 1f))); rebuildPlanIfAnalyzed() }
     fun setKeepOriginalAudio(v: Boolean) { updateSettings(_settings.value.copy(keepOriginalAudio = v)); rebuildPlanIfAnalyzed() }
+    fun setAutoMuteNonDialogue(v: Boolean) { updateSettings(_settings.value.copy(autoMuteNonDialogue = v)); rebuildPlanIfAnalyzed() }
     fun setEnableBeatSync(v: Boolean) { updateSettings(_settings.value.copy(enableBeatSync = v)); rebuildPlanIfAnalyzed() }
     fun setEnableAudioEnhance(v: Boolean) = updateSettings(_settings.value.copy(enableAudioEnhance = v))
     fun setEnableAudioDucking(v: Boolean) = updateSettings(_settings.value.copy(enableAudioDucking = v))
@@ -977,9 +978,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 withContext(Dispatchers.IO) {
                     val sampleCount = when {
                         clip.durationMs <= 10_000L -> 8
-                        clip.durationMs <= 30_000L -> 14
-                        clip.durationMs <= 90_000L -> 20
-                        else -> 26
+                        clip.durationMs <= 30_000L -> 12
+                        clip.durationMs <= 90_000L -> 16
+                        else -> 18
                     }
                     val frames = inspector.sampleFramesForAnalysis(
                         Uri.parse(clip.uriString),
@@ -987,8 +988,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         count = sampleCount,
                         maxEdge = 320
                     )
+                    val audioProfile = inspector.analyzeClipAudio(
+                        Uri.parse(clip.uriString),
+                        clip.hasAudio
+                    )
                     try {
-                        val local = localAnalyzer.analyzeClip(clip, frames, currentSettings.pacing, currentSettings.productionMode, signatures)
+                        val local = localAnalyzer.analyzeClip(
+                            clip = clip,
+                            frames = frames,
+                            pacing = currentSettings.pacing,
+                            productionMode = currentSettings.productionMode,
+                            previousSignatures = signatures,
+                            audioProfile = audioProfile
+                        )
                         if (canCallGemini) {
                             val enhanced = geminiClient.enhanceClipAnalysis(apiKey, clip, local, frames, currentClips.size, currentSettings.productionMode)
                             if (enhanced != null) { geminiCount++; enhanced } else local

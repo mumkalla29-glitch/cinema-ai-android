@@ -161,6 +161,8 @@ class ProjectRepository(context: Context) {
             put("originalVolume", settings.originalVolume.toDouble())
             put("sfxVolume", settings.sfxVolume.toDouble())
             put("keepOriginalAudio", settings.keepOriginalAudio)
+            put("autoMuteNonDialogue", settings.autoMuteNonDialogue)
+            put("settingsSchemaVersion", 9)
             put("enableBeatSync", settings.enableBeatSync)
             put("enableAudioEnhance", settings.enableAudioEnhance)
             put("enableAudioDucking", settings.enableAudioDucking)
@@ -227,8 +229,18 @@ class ProjectRepository(context: Context) {
             val o = JSONObject(raw)
             val tObj = o.optJSONObject("titleOverlay")
             val fxObj = o.optJSONObject("shaderFx")
+            val schemaVer = o.optInt("settingsSchemaVersion", 0)
+            val loadedMode = ProductionMode.fromId(o.optString("productionMode", "auto_director"))
+            val loadedMusic = BuiltinMusicTrack.fromId(o.optString("musicTrack", "epic_horizon"))
+            // V9.0 one-time safe migration for users upgrading from V5–V8!
+            val migratedPreserveChronology = if (schemaVer < 9 && loadedMode != ProductionMode.WEDDING_EVENTS) false else o.optBoolean("preserveChronology", false)
+            val migratedSmartHook = if (schemaVer < 9) true else o.optBoolean("smartHook", true)
+            val migratedAutoMute = if (schemaVer < 9) true else o.optBoolean("autoMuteNonDialogue", true)
+            val loadedMusicVol = o.optDouble("musicVolume", 0.80).toFloat().coerceIn(0f, 1f)
+            val migratedMusicVol = if (schemaVer < 9 && loadedMusic != BuiltinMusicTrack.NONE && loadedMusicVol < 0.78f) 0.80f else loadedMusicVol
+
             ProjectSettings(
-                productionMode = ProductionMode.fromId(o.optString("productionMode", "auto_director")),
+                productionMode = loadedMode,
                 controlLevel = ControlLevel.entries.firstOrNull { it.id == o.optString("controlLevel") } ?: ControlLevel.SMART_ASSIST,
                 style = CinematicStyle.fromId(o.optString("style", "auto")),
                 lutStrength = o.optDouble("lutStrength", 0.85).toFloat().coerceIn(0f, 1f),
@@ -240,16 +252,17 @@ class ProjectRepository(context: Context) {
                 pacing = EditPacing.entries.firstOrNull { it.id == o.optString("pacing") } ?: EditPacing.BALANCED,
                 targetDurationSec = o.optInt("targetDurationSec", 0),
                 retentionPercent = o.optInt("retentionPercent", 85).coerceIn(40, 100),
-                smartHook = o.optBoolean("smartHook", true),
-                preserveChronology = o.optBoolean("preserveChronology", false),
-                musicTrack = BuiltinMusicTrack.fromId(o.optString("musicTrack", "epic_horizon")),
+                smartHook = migratedSmartHook,
+                preserveChronology = migratedPreserveChronology,
+                musicTrack = loadedMusic,
                 musicUriString = if (o.isNull("musicUriString")) null else o.optString("musicUriString"),
                 musicTitle = if (o.isNull("musicTitle")) null else o.optString("musicTitle"),
                 musicLicenseAr = o.optString("musicLicenseAr", "مدمج مرخّص للاستخدام التجاري"),
-                musicVolume = o.optDouble("musicVolume", 0.72).toFloat().coerceIn(0f, 1f),
-                originalVolume = o.optDouble("originalVolume", 0.40).toFloat().coerceIn(0f, 1f),
-                sfxVolume = o.optDouble("sfxVolume", 0.45).toFloat().coerceIn(0f, 1f),
+                musicVolume = migratedMusicVol,
+                originalVolume = o.optDouble("originalVolume", 0.36).toFloat().coerceIn(0f, 1f),
+                sfxVolume = o.optDouble("sfxVolume", 0.48).toFloat().coerceIn(0f, 1f),
                 keepOriginalAudio = o.optBoolean("keepOriginalAudio", true),
+                autoMuteNonDialogue = migratedAutoMute,
                 enableBeatSync = o.optBoolean("enableBeatSync", true),
                 enableAudioEnhance = o.optBoolean("enableAudioEnhance", true),
                 enableAudioDucking = o.optBoolean("enableAudioDucking", true),

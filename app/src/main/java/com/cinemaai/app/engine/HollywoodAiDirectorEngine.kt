@@ -265,16 +265,69 @@ object HollywoodAiDirectorEngine {
             settings = settings,
             maxRounds = settings.qualityTier.maxRefineRounds
         )
-        // Compute exact cumulative executable EDL timelineStartMs / timelineEndMs!
+        // Compute exact cumulative executable EDL timelineStartMs / timelineEndMs,
+        // V9.0 two-sided outgoing transitions, AND real smart per-clip audio muting/gain!
+        val clipMap = clips.associateBy { it.id }
+        val analysisByClip = analyses.associateBy { it.clipId }
+        val preferKeepSpeechMode = settings.productionMode == ProductionMode.DAILY_VLOG || settings.productionMode == ProductionMode.DOCUMENTARY
         var edlCursor = 0L
-        val refinedDecisions = rawRefined.mapIndexed { idx, d ->
+        val stagedDecisions = rawRefined.mapIndexed { idx, d ->
             val st = edlCursor
             val en = st + d.effectiveDurationMs
             edlCursor = en
-            d.copy(shotIndex = idx + 1, timelineStartMs = st, timelineEndMs = en)
+            val srcClip = clipMap[d.clipId]
+            val srcAnalysis = analysisByClip[d.clipId]
+            val (muted, gain, reason) = when {
+                !settings.keepOriginalAudio || srcClip?.hasAudio != true ->
+                    Triple(true, 0f, if (srcClip?.hasAudio != true) "بدون صوت أصلي" else "مكتوم باختيارك")
+                d.speed < 0.85f ->
+                    Triple(true, 0f, "مكتوم تلقائيًا أثناء الحركة البطيئة لمنع تشوه الصوت")
+                effectiveMusic == BuiltinMusicTrack.NONE ->
+                    Triple(false, settings.originalVolume.coerceIn(0.20f, 1f), "مُبقى (بدون موسيقى خلفية)")
+                !settings.autoMuteNonDialogue ->
+                    Triple(false, settings.originalVolume.coerceIn(0.10f, 0.85f), "مُبقى حسب اختيارك اليدوي")
+                srcAnalysis?.hasDialogueLikely == true && (srcAnalysis.audioNoiseScore < 75) ->
+                    Triple(false, settings.originalVolume.coerceIn(0.45f, 0.82f), srcAnalysis.speechDetectedReasonAr)
+                preferKeepSpeechMode && (srcAnalysis?.audioNoiseScore ?: 50) < 68 ->
+                    Triple(false, settings.originalVolume.coerceIn(0.42f, 0.78f), "حوار/صوت طبيعي مناسب لنمط ${settings.productionMode.labelAr}")
+                else ->
+                    Triple(true, 0f, srcAnalysis?.speechDetectedReasonAr ?: "مكتوم تلقائيًا لمنع تضارب الأصوات مع الموسيقى")
+            }
+            d.copy(
+                shotIndex = idx + 1,
+                timelineStartMs = st,
+                timelineEndMs = en,
+                originalAudioMuted = muted,
+                originalAudioGain = gain,
+                originalAudioReasonAr = reason
+            )
+        }
+        // Pair incoming transitions with smooth outgoing tails on the preceding shot!
+        val refinedDecisions = stagedDecisions.mapIndexed { idx, d ->
+            val nextShot = stagedDecisions.getOrNull(idx + 1)
+            if (nextShot == null) d else when (nextShot.transitionKind) {
+                TransitionKind.WHIP_PAN,
+                TransitionKind.MOTION_BLUR,
+                TransitionKind.SMOOTH_ZOOM,
+                TransitionKind.ZOOM_IN,
+                TransitionKind.LIGHT_LEAK,
+                TransitionKind.SEAMLESS_PUSH -> d.copy(
+                    outgoingTransitionKind = nextShot.transitionKind,
+                    outgoingTransitionDurationMs = minOf(280L, d.effectiveDurationMs / 4)
+                )
+                TransitionKind.CROSS_DISSOLVE -> d.copy(
+                    outgoingTransitionKind = TransitionKind.CROSS_DISSOLVE,
+                    outgoingTransitionDurationMs = minOf(260L, d.effectiveDurationMs / 4),
+                    fadeOutMs = maxOf(d.fadeOutMs, minOf(280L, d.effectiveDurationMs / 4))
+                )
+                else -> d
+            }
         }
         val importOrderSeq = refinedDecisions.map { it.userOrder }
         val reorderedFromImport = importOrderSeq.size >= 2 && importOrderSeq != importOrderSeq.sorted()
+        val resolvedLutRef = if (settings.enableColorGrading) {
+            lutFilePath?.takeIf { it.isNotBlank() } ?: LutLibraryEngine.defaultAssetLutRefForStyle(resolvedStyle)
+        } else null
 
         // Agent 6 & 7: Music Director & Sound Engineer — build silence drop + SFX cues
         val suspenseSilenceMs = if (effectiveSilenceBreath) computeSuspenseSilenceMs(refinedDecisions, settings.trailerDuration) else null
@@ -335,9 +388,9 @@ object HollywoodAiDirectorEngine {
         }
 
         val finalPlan = EditPlan(
-            engine = if (geminiUsedCount > 0) "hollywood_gemini_v4" else "hollywood_director_v4",
+            engine = if (geminiUsedCount > 0) "hollywood_gemini_v9" else "hollywood_director_v9",
             privacyNoteAr = privacyNoteAr,
-            directorSummaryAr = "Hollywood AI Director (${chosenVision.labelAr}): ${refinedDecisions.size} لقطات • ${heroOrders.size} لقطة بطلة • ${refinedDecisions.count { it.transitionKind == TransitionKind.HARD_CUT }}/${refinedDecisions.size} قطع مباشر نظيف • جودة الناقد ${criticReport.finalScore}/100${if (brainSourceNoteAr != null) " • $brainSourceNoteAr" else ""}.",
+            directorSummaryAr = "Hollywood AI Director V9 (${chosenVision.labelAr}): ${refinedDecisions.size} لقطات • ${refinedDecisions.count { !it.originalAudioMuted }}/${refinedDecisions.size} حوار مُبقى والباقي مكتوم • 3D LUT: ${resolvedLutRef?.substringAfterLast('/') ?: "GLSL"} • جودة الناقد ${criticReport.finalScore}/100${if (brainSourceNoteAr != null) " • $brainSourceNoteAr" else ""}.",
             style = resolvedStyle,
             targetWidth = targetW,
             targetHeight = targetH,
@@ -359,8 +412,9 @@ object HollywoodAiDirectorEngine {
             validationChecks = listOfNotNull(
                 "تعاون 12 وحدة سينمائية متخصصة في خطة واحدة متماسكة",
                 "مقارنة حقيقية مع محرك v3.0 على نفس المقاطع",
-                "توحيد ألوان متناسق بين المشاهد (Exposure + WB + Sat + Contrast)",
-                "ضبط تلقائي للانتقالات والزوم وتجنّب الإفراط في المؤثرات",
+                "تلوين GPU حقيقي بملف 3D .cube LUT مع توحيد التعريض وWB والتشبع والتباين",
+                "كتم تلقائي ذكي للأصوات الأصلية غير الضرورية مع Audio Ducking للحوار فقط",
+                "انتقالات ثنائية الاتجاه (دخول/خروج) متزامنة مع الحركة والإيقاع",
                 brainSourceNoteAr
             ),
             productionMode = settings.productionMode,
@@ -400,7 +454,8 @@ object HollywoodAiDirectorEngine {
             multiShotCount = multiShotCount,
             musicContinuous = effectiveMusic != BuiltinMusicTrack.NONE,
             musicLoopModeAr = if (effectiveMusic == BuiltinMusicTrack.NONE) "بدون موسيقى" else "مقطوعة موحدة مستمرة (${effectiveMusic.labelAr})",
-            edlHash = Integer.toHexString(refinedDecisions.joinToString("|") { "${it.clipId}:${it.trimStartMs}-${it.trimEndMs}:${it.styleId}:${it.transitionKind.id}:${it.speed}" }.hashCode())
+            edlHash = Integer.toHexString(refinedDecisions.joinToString("|") { "${it.clipId}:${it.trimStartMs}-${it.trimEndMs}:${it.styleId}:${it.transitionKind.id}:${it.speed}:${it.originalAudioMuted}" }.hashCode()),
+            lutRefUsed = resolvedLutRef
         )
 
         // Fix #12: Real side-by-side comparison vs v3.0 Baseline!
@@ -583,11 +638,12 @@ object HollywoodAiDirectorEngine {
         effectivePacing: EditPacing
     ): List<SubShotItem> {
         val analysisMap = analyses.associateBy { it.clipId }
+        val splitMinMs = if (keptClips.size <= 6) 4800L else 6500L
         val result = mutableListOf<SubShotItem>()
         for (clip in keptClips) {
             val wins = analysisMap[clip.id]?.highlightWindows.orEmpty()
             val maxSub = when {
-                !enableMultiShot || clip.durationMs < 6500L -> 1
+                !enableMultiShot || clip.durationMs < splitMinMs -> 1
                 clip.durationMs >= 20_000L && effectivePacing == EditPacing.DYNAMIC -> 3
                 clip.durationMs >= 14_000L || clip.id in heroIds -> 2
                 else -> 2
@@ -1011,9 +1067,10 @@ object HollywoodAiDirectorEngine {
             return MotionDecision(1f, zEnd, 0f, 0f, "إبراز تفصيل", true, "تقريب لطيف لكشف تفاصيل اللقطة البطلة")
         }
 
-        // Priority 3: Static tripod shot gets whisper-gentle virtual camera drift (Fix #5!)
-        if (a.cameraMotionDir == "static" && a.sharpnessScore >= 55 && a.shakeScore < 30 && !lowRes) {
-            return MotionDecision(1.02f, 1.055f, 0.015f, 0f, "حركة افتراضية ناعمة", true, "انسياب افتراضي خفيف للقطة ثابتة حادة دون فقدان جودة")
+        // Priority 3: Static or smoothly moving clean shot gets subtle virtual dolly drift (Fix #5!)
+        if (a.sharpnessScore >= 48 && a.shakeScore < 52 && !lowRes && (isHero || a.cameraMotionDir == "static" || arcBeat == EmotionalBeat.MYSTERY || arcBeat == EmotionalBeat.CURIOSITY || arcBeat == EmotionalBeat.DISCOVERY)) {
+            val zEnd = (1.015f + 0.055f * zoomSlider.coerceIn(0.4f, 1.0f)).coerceAtMost(1.075f)
+            return MotionDecision(1.01f, zEnd, if (a.cameraMotionDir == "static") 0.015f else 0f, 0f, "حركة افتراضية ناعمة", true, "انسياب سينمائي خفيف للقطة واضحة دون فقدان جودة")
         }
 
         // Default pro restraint: leave it COMPLETELY clean!
@@ -1051,14 +1108,14 @@ object HollywoodAiDirectorEngine {
         val wideToClose = prev.shotTypeAr.contains("واسعة") && curr.shotTypeAr.contains("قريبة")
         val density = when {
             effectiveTransDensity >= 0f -> effectiveTransDensity
-            settings.transitionIntensity == TransitionIntensity.AUTO -> (template?.transitionDensity ?: 0.30f)
+            settings.transitionIntensity == TransitionIntensity.AUTO -> (template?.transitionDensity ?: 0.34f)
             else -> settings.transitionIntensity.factor
         }
         val preferredKind = effectivePreferredTransId?.let { TransitionKind.fromId(it) }?.takeIf { it != TransitionKind.HARD_CUT }
 
         return when {
             // 1) Matching camera pan direction → real motion-motivated Whip Pan!
-            samePanDir && density >= 0.20f -> TransitionDecision(
+            samePanDir && density >= 0.18f -> TransitionDecision(
                 TransitionKind.WHIP_PAN, EditingRule.CUT_ON_ACTION, "تطابق اتجاه حركة الكاميرا",
                 "استمرارية حركة ${prev.cameraMotionDirAr}", "Whoosh ناعم"
             )
@@ -1068,39 +1125,40 @@ object HollywoodAiDirectorEngine {
                 "قطع مباشر يبرز التفصيل بأناقة", if (curr.faceCount > 0) "J-Cut صوت مبكر" else ""
             )
             // 3) High perceptual similarity → invisible Match Cut!
-            histSim >= 0.90f && lumaDiff <= 26 -> TransitionDecision(
+            histSim >= 0.92f && lumaDiff <= 22 -> TransitionDecision(
                 TransitionKind.HARD_CUT, EditingRule.MATCH_CUT, "تطابق بصري ولوني عالٍ",
                 "Match Cut مباشر بالاعتماد على تشابه الألوان", "Sound Bridge"
             )
             // 4) DNA/Academy preferred transition at key emotional beats!
-            preferredKind != null && density >= 0.22f && (arcBeat == EmotionalBeat.CLIMAX || arcBeat == EmotionalBeat.DISCOVERY || arcBeat == EmotionalBeat.EXCITEMENT) -> TransitionDecision(
+            preferredKind != null && density >= 0.20f && (arcBeat == EmotionalBeat.CLIMAX || arcBeat == EmotionalBeat.DISCOVERY || arcBeat == EmotionalBeat.EXCITEMENT) -> TransitionDecision(
                 preferredKind, EditingRule.MOTIVATED_CUT, "بصمة مدرستك السينمائية",
                 "تطبيق الانتقال المفضّل (${preferredKind.labelAr}) من البصمة النشطة", "Sound Bridge"
             )
-            // 5) Strong warmth + golden mood shift → delicate Light Leak!
-            warmDiff >= 20f && (prev.warmBias > 12f || curr.warmBias > 12f) && density >= 0.25f -> TransitionDecision(
+            // 5) Noticeable warmth + golden mood shift → delicate two-sided Light Leak!
+            warmDiff >= 14f && (prev.warmBias > 10f || curr.warmBias > 10f) && density >= 0.22f -> TransitionDecision(
                 TransitionKind.LIGHT_LEAK, EditingRule.SOUND_BRIDGE, "تدرّج إضاءة دافئة",
                 "توهج دافئ يربط فرق حرارة اللون بنعومة", "L-Cut"
             )
-            // 6) Big exposure jump between scenes (e.g. bright exterior → moody indoor) → Cross Dissolve!
-            lumaDiff >= 56 && density >= 0.16f -> TransitionDecision(
+            // 6) Clear exposure jump between scenes → smooth two-sided Cross Dissolve!
+            lumaDiff >= 36 && density >= 0.16f -> TransitionDecision(
                 TransitionKind.CROSS_DISSOLVE, EditingRule.VISUAL_CONTINUITY, "فرق إضاءة واضح بين المشهدين",
-                "تلاشي متقاطع يمتص صدمة الانتقال من الإضاءة", "Sound Bridge"
+                "تلاشي متقاطع يمتص فرق الإضاءة بين اللقطتين", "Sound Bridge"
             )
-            // 7) Reaction face shot following action → Reaction Cut (clean Hard Cut!)
+            // 7) Dynamic climax / discovery entry → motivated Smooth Zoom or Whip Pan!
+            (arcBeat == EmotionalBeat.CLIMAX || arcBeat == EmotionalBeat.EXCITEMENT) && density >= 0.28f -> TransitionDecision(
+                if (curr.motionScore >= 52) TransitionKind.WHIP_PAN else TransitionKind.SMOOTH_ZOOM,
+                EditingRule.RHYTHMIC_EDITING, "دخول الذروة السينمائية",
+                "انتقال حركي متزامن يخدم تصاعد الإيقاع", "Riser + Impact"
+            )
+            // 8) Reaction face shot following action → Reaction Cut (clean Hard Cut!)
             curr.faceCount > 0 && prev.motionScore >= 48 -> TransitionDecision(
                 TransitionKind.HARD_CUT, EditingRule.REACTION_CUT, "لقطة رد فعل / تعبير",
                 "قطع مباشر لإظهار الشعور الإنساني", "J-Cut"
             )
-            // 8) Strong climax reveal on high-density styles
-            arcBeat == EmotionalBeat.CLIMAX && density >= 0.45f -> TransitionDecision(
-                TransitionKind.SMOOTH_ZOOM, EditingRule.RHYTHMIC_EDITING, "دخول الذروة السينمائية",
-                "زوم انتقالي ناعم يخدم قمة الإيقاع", "Riser + Impact"
-            )
             // 9) Default Hollywood Restraint: Clean Direct Hard Cut!
             else -> TransitionDecision(
                 TransitionKind.HARD_CUT, EditingRule.MOTIVATED_CUT, "انتقال سردي مباشر",
-                "أفضل قرار سينمائي هنا هو القطع المباشر بدون مؤثرات زائدة", ""
+                "قطع مباشر أنظف لإبقاء الإيقاع طبيعيًا", ""
             )
         }
     }

@@ -61,7 +61,10 @@ class CinematicShaderEffect(
     private val bloomAmount: Float = 0f,
     private val lensFlareAmount: Float = 0f,
     private val dofSoftness: Float = 0f,
-    private val selectiveColorBoost: Float = 0f
+    private val selectiveColorBoost: Float = 0f,
+    // v9.0 two-sided seamless outgoing transitions (whip/zoom/light-leak/dissolve tail)
+    private val outgoingTransitionKind: TransitionKind = TransitionKind.HARD_CUT,
+    private val outgoingTransitionDurationUs: Long = 0L
 ) : GlEffect {
 
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
@@ -90,13 +93,15 @@ class CinematicShaderEffect(
             overlayBitmap = overlayBitmap,
             overlayDurationUs = overlayDurationUs,
             overlayPersistentWatermark = overlayPersistentWatermark,
-            saturationTrim = saturationTrim.coerceIn(-0.22f, 0.22f),
-            contrastTrim = contrastTrim.coerceIn(-0.18f, 0.18f),
-            halationAmount = halationAmount.coerceIn(0f, 0.5f),
-            bloomAmount = bloomAmount.coerceIn(0f, 0.5f),
-            lensFlareAmount = lensFlareAmount.coerceIn(0f, 0.45f),
-            dofSoftness = dofSoftness.coerceIn(0f, 0.5f),
-            selectiveColorBoost = selectiveColorBoost.coerceIn(0f, 0.5f),
+            saturationTrim = saturationTrim.coerceIn(-0.28f, 0.28f),
+            contrastTrim = contrastTrim.coerceIn(-0.22f, 0.22f),
+            halationAmount = halationAmount.coerceIn(0f, 0.55f),
+            bloomAmount = bloomAmount.coerceIn(0f, 0.55f),
+            lensFlareAmount = lensFlareAmount.coerceIn(0f, 0.50f),
+            dofSoftness = dofSoftness.coerceIn(0f, 0.55f),
+            selectiveColorBoost = selectiveColorBoost.coerceIn(0f, 0.55f),
+            outgoingTransitionKind = outgoingTransitionKind,
+            outgoingTransitionDurationUs = outgoingTransitionDurationUs,
             useHdr = useHdr
         )
     }
@@ -137,6 +142,8 @@ private class CinematicShaderProgramV3(
     private val lensFlareAmount: Float,
     private val dofSoftness: Float,
     private val selectiveColorBoost: Float,
+    private val outgoingTransitionKind: TransitionKind,
+    private val outgoingTransitionDurationUs: Long,
     useHdr: Boolean
 ) : BaseGlShaderProgram(useHdr, 1) {
 
@@ -289,33 +296,63 @@ private class CinematicShaderProgramV3(
             transT = raw * raw
         }
 
-        // Real transition motion effects
+        // V9.0: Two-sided seamless OUTGOING transition tail (0.0 -> 1.0 during final outgoingTransitionDurationUs)
+        var outTransT = 0f
+        if (outgoingTransitionDurationUs > 0L && durationUs > outgoingTransitionDurationUs) {
+            val remUs = (durationUs - localPtsUs).coerceAtLeast(0L)
+            if (remUs < outgoingTransitionDurationUs) {
+                val raw = 1f - (remUs.toFloat() / outgoingTransitionDurationUs.toFloat()).coerceIn(0f, 1f)
+                outTransT = raw * raw
+            }
+        }
+
+        // Real transition motion effects (incoming + outgoing seam!)
         var whipBlurAmt = 0f
         var lightLeakAmt = 0f
         var maskOpen = 1f
         when (transitionKind) {
             TransitionKind.WHIP_PAN -> {
-                shiftX += transT * 0.22f
-                whipBlurAmt = transT * 0.032f
+                shiftX += transT * 0.24f
+                whipBlurAmt += transT * 0.036f
             }
             TransitionKind.MOTION_BLUR -> {
-                whipBlurAmt = transT * 0.024f
+                whipBlurAmt += transT * 0.028f
             }
             TransitionKind.SMOOTH_ZOOM, TransitionKind.ZOOM_IN -> {
-                currentZoom += transT * 0.20f
-                whipBlurAmt = transT * 0.012f
+                currentZoom += transT * 0.22f
+                whipBlurAmt += transT * 0.014f
             }
             TransitionKind.ZOOM_OUT -> {
-                currentZoom = (currentZoom - transT * 0.06f).coerceAtLeast(1.0f)
+                currentZoom = (currentZoom - transT * 0.08f).coerceAtLeast(1.0f)
             }
             TransitionKind.SEAMLESS_PUSH -> {
-                shiftY += transT * 0.14f
+                shiftY += transT * 0.16f
             }
             TransitionKind.LIGHT_LEAK -> {
-                lightLeakAmt = transT * 0.85f
+                lightLeakAmt += transT * 0.92f
             }
             TransitionKind.MASK_WIPE -> {
                 maskOpen = (1f - transT).coerceIn(0.05f, 1f)
+            }
+            else -> Unit
+        }
+        when (outgoingTransitionKind) {
+            TransitionKind.WHIP_PAN -> {
+                shiftX -= outTransT * 0.24f
+                whipBlurAmt += outTransT * 0.036f
+            }
+            TransitionKind.MOTION_BLUR -> {
+                whipBlurAmt += outTransT * 0.026f
+            }
+            TransitionKind.SMOOTH_ZOOM, TransitionKind.ZOOM_IN -> {
+                currentZoom += outTransT * 0.20f
+                whipBlurAmt += outTransT * 0.012f
+            }
+            TransitionKind.SEAMLESS_PUSH -> {
+                shiftY -= outTransT * 0.14f
+            }
+            TransitionKind.LIGHT_LEAK -> {
+                lightLeakAmt += outTransT * 0.78f
             }
             else -> Unit
         }
@@ -336,7 +373,7 @@ private class CinematicShaderProgramV3(
         var flashAmt = 0.0f
         if (flashInUs > 0L && localPtsUs < flashInUs) {
             val t = 1f - (localPtsUs.toFloat() / flashInUs.toFloat()).coerceIn(0f, 1f)
-            flashAmt = t * t * 0.72f
+            flashAmt = t * t * 0.78f
         }
 
         // Overlay alpha fade-in / fade-out
@@ -362,14 +399,22 @@ private class CinematicShaderProgramV3(
             program.setSamplerTexIdUniform("uOverlaySampler", if (overlayTexId > 0) overlayTexId else inputTexId, 2)
             program.setFloatUniform("uOverlayAlpha", overlayAlpha)
 
-            program.setFloatUniform("uZoom", currentZoom.coerceIn(1.0f, 1.48f))
+            program.setFloatUniform("uZoom", currentZoom.coerceIn(1.0f, 1.50f))
             program.setFloatsUniform("uFocus", floatArrayOf(focusX.coerceIn(0.2f, 0.8f), (1f - focusY).coerceIn(0.2f, 0.8f)))
             program.setFloatsUniform("uPan", floatArrayOf(shiftX, shiftY))
             program.setFloatsUniform("uTexel", floatArrayOf(texelW, texelH))
-            program.setFloatUniform("uExposure", exposureOffset.coerceIn(-0.22f, 0.22f))
-            program.setFloatUniform("uWbTemp", whiteBalanceTemp.coerceIn(-0.20f, 0.20f))
+            program.setFloatUniform("uExposure", exposureOffset.coerceIn(-0.24f, 0.24f))
+            program.setFloatUniform("uWbTemp", whiteBalanceTemp.coerceIn(-0.22f, 0.22f))
             program.setFloatUniform("uContrast", contrast)
             program.setFloatUniform("uSaturation", saturation)
+            // V9.0 FIX: Bind ALL 7 previously dead uniforms!
+            program.setFloatUniform("uContrastTrim", contrastTrim)
+            program.setFloatUniform("uSaturationTrim", saturationTrim)
+            program.setFloatUniform("uHalation", halationAmount)
+            program.setFloatUniform("uBloom", bloomAmount)
+            program.setFloatUniform("uLensFlare", lensFlareAmount)
+            program.setFloatUniform("uDof", dofSoftness)
+            program.setFloatUniform("uSelectiveColor", selectiveColorBoost)
             program.setFloatUniform("uBlackLift", blackLift)
             program.setFloatUniform("uMono", isMonochrome)
             program.setFloatsUniform("uShadowTint", shadowTint)
@@ -378,11 +423,11 @@ private class CinematicShaderProgramV3(
             program.setFloatUniform("uProtectSkin", if (protectSkinTones) 1.0f else 0.0f)
             program.setFloatUniform("uSharpen", sharpenStrength)
             program.setFloatUniform("uVignette", if (enableFilmLook) 1.0f else 0.0f)
-            program.setFloatUniform("uGrain", if (enableFilmLook) 0.026f else 0.0f)
+            program.setFloatUniform("uGrain", if (enableFilmLook) 0.028f else 0.0f)
             program.setFloatUniform("uFade", fadeMul.coerceIn(0f, 1f))
             program.setFloatUniform("uFlash", flashAmt.coerceIn(0f, 1f))
-            program.setFloatUniform("uWhipBlur", whipBlurAmt)
-            program.setFloatUniform("uLightLeak", lightLeakAmt)
+            program.setFloatUniform("uWhipBlur", whipBlurAmt.coerceIn(0f, 0.055f))
+            program.setFloatUniform("uLightLeak", lightLeakAmt.coerceIn(0f, 1.2f))
             program.setFloatUniform("uMaskOpen", maskOpen)
             program.setFloatUniform("uTime", timeSec)
             program.setFloatUniform("uBars", if (enableCinemaBars) 0.115f else 0.0f)
@@ -441,6 +486,8 @@ private class CinematicShaderProgramV3(
             uniform float uWbTemp;
             uniform float uContrast;
             uniform float uSaturation;
+            uniform float uContrastTrim;
+            uniform float uSaturationTrim;
             uniform float uBlackLift;
             uniform float uMono;
             uniform vec3 uShadowTint;
@@ -514,15 +561,26 @@ private class CinematicShaderProgramV3(
 
                 vec3 origCol = col;
 
-                // Exposure & white balance correction
-                col += vec3(uExposure);
-                col.r += uWbTemp * 0.65;
-                col.b -= uWbTemp * 0.65;
+                // Pre-LUT Shot-Matching: Exposure, White Balance, Contrast & Saturation trim to project median!
+                col = clamp(col + vec3(uExposure), 0.0, 1.0);
+                col.r = clamp(col.r + uWbTemp * 0.70, 0.0, 1.0);
+                col.b = clamp(col.b - uWbTemp * 0.70, 0.0, 1.0);
+                col = clamp((col - 0.5) * (1.0 + uContrastTrim) + 0.5, 0.0, 1.0);
+                if (uMono < 0.5 && abs(uSaturationTrim) > 0.005) {
+                    float preLuma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+                    col = clamp(mix(vec3(preLuma), col, 1.0 + uSaturationTrim), 0.0, 1.0);
+                }
+                vec3 matchedOrig = col;
 
-                // Grade: Custom 3D .cube LUT OR calibrated cinematic split-tone grade
+                // Grade: Real 3D .cube LUT + subtle cinema polish OR calibrated split-tone fallback
                 if (uHasLut > 0.5) {
                     vec3 lutCol = sampleLut3D(col);
-                    col = mix(col, lutCol, uLutStrength);
+                    // Preserve subtle film contrast/split character from the style
+                    float lutLuma = dot(lutCol, vec3(0.2126, 0.7152, 0.0722));
+                    float sMask = clamp(1.0 - smoothstep(0.0, 0.55, lutLuma), 0.0, 1.0);
+                    float hMask = clamp(smoothstep(0.45, 1.0, lutLuma), 0.0, 1.0);
+                    lutCol = clamp(lutCol + uShadowTint * sMask * 0.28 + uHighlightTint * hMask * 0.28, 0.0, 1.0);
+                    col = mix(matchedOrig, lutCol, uLutStrength);
                 } else {
                     col = (col - 0.5) * uContrast + 0.5;
                     col = max(col, vec3(0.0)) * (1.0 - uBlackLift) + vec3(uBlackLift * 0.85);
@@ -534,15 +592,17 @@ private class CinematicShaderProgramV3(
                     }
                     float shadowMask = clamp(1.0 - smoothstep(0.0, 0.58, luma), 0.0, 1.0);
                     float highMask = clamp(smoothstep(0.42, 1.0, luma), 0.0, 1.0);
-                    col += uShadowTint * shadowMask * 0.85;
-                    col += uHighlightTint * highMask * 0.85;
+                    col += uShadowTint * shadowMask * 0.90;
+                    col += uHighlightTint * highMask * 0.90;
+                    col = mix(matchedOrig, col, uLutStrength);
+                }
 
-                    // Skin-tone protection (keeps wedding & portrait faces natural!)
-                    if (uProtectSkin > 0.5 && uMono < 0.5) {
-                        float skinMask = smoothstep(0.08, 0.22, origCol.r - origCol.b) * smoothstep(0.02, 0.14, origCol.r - origCol.g) * (1.0 - smoothstep(0.40, 0.65, origCol.b));
-                        col = mix(col, mix(origCol, col, 0.55), clamp(skinMask, 0.0, 0.75));
-                    }
-                    col = mix(origCol, col, uLutStrength);
+                // V9.0 FIX: Skin-tone protection now ALWAYS runs (both WITH and WITHOUT 3D .cube LUT!)
+                if (uProtectSkin > 0.5 && uMono < 0.5) {
+                    float skinMask = smoothstep(0.08, 0.22, origCol.r - origCol.b)
+                        * smoothstep(0.02, 0.14, origCol.r - origCol.g)
+                        * (1.0 - smoothstep(0.42, 0.68, origCol.b));
+                    col = mix(col, mix(matchedOrig, col, 0.58), clamp(skinMask, 0.0, 0.72));
                 }
 
                 // Optional subtle Depth-of-Field edge softness (keeps focus subject sharp!)
@@ -561,14 +621,14 @@ private class CinematicShaderProgramV3(
                 // Optional subtle Halation (warm film red-amber glow on bright edges) & Bloom
                 if (uHalation > 0.02 || uBloom > 0.02) {
                     float bl = dot(col, vec3(0.2126, 0.7152, 0.0722));
-                    float mask = smoothstep(0.68, 0.98, bl);
+                    float mask = smoothstep(0.65, 0.98, bl);
                     if (mask > 0.01) {
                         vec3 near = (
                             texture2D(uTexSampler, clamp(uv + vec2(uTexel.x * 5.0, 0.0), 0.001, 0.999)).rgb +
                             texture2D(uTexSampler, clamp(uv - vec2(uTexel.x * 5.0, 0.0), 0.001, 0.999)).rgb
                         ) * 0.5;
-                        col += vec3(1.0, 0.42, 0.16) * max(0.0, dot(near, vec3(0.3, 0.5, 0.2)) - 0.65) * uHalation * 0.42;
-                        col += near * mask * uBloom * 0.26;
+                        col += vec3(1.0, 0.42, 0.16) * max(0.0, dot(near, vec3(0.3, 0.5, 0.2)) - 0.62) * uHalation * 0.48;
+                        col += near * mask * uBloom * 0.30;
                     }
                 }
 
@@ -576,7 +636,7 @@ private class CinematicShaderProgramV3(
                 if (uLensFlare > 0.02) {
                     float fy = abs(vTexSamplingCoord.y - 0.36);
                     float streak = exp(-fy * 18.0) * smoothstep(0.55, 1.0, dot(origCol, vec3(0.33)));
-                    col += vec3(0.55, 0.76, 1.0) * streak * uLensFlare * 0.30;
+                    col += vec3(0.55, 0.76, 1.0) * streak * uLensFlare * 0.34;
                 }
 
                 // Optional subtle selective color accent (boosts rich non-skin tones lightly)
@@ -584,15 +644,15 @@ private class CinematicShaderProgramV3(
                     float l2 = dot(col, vec3(0.2126, 0.7152, 0.0722));
                     float cDiff = max(max(col.r, col.g), col.b) - min(min(col.r, col.g), col.b);
                     if (cDiff > 0.18) {
-                        col = mix(vec3(l2), col, 1.0 + uSelectiveColor * 0.22);
+                        col = mix(vec3(l2), col, 1.0 + uSelectiveColor * 0.26);
                     }
                 }
 
                 // Smooth radial cinema vignette
                 if (uVignette > 0.5) {
                     vec2 dist = (vTexSamplingCoord - vec2(0.5)) * vec2(1.08, 1.0);
-                    float vig = 1.0 - smoothstep(0.32, 0.88, length(dist));
-                    col *= mix(0.60, 1.0, vig);
+                    float vig = 1.0 - smoothstep(0.30, 0.88, length(dist));
+                    col *= mix(0.56, 1.0, vig);
                 }
 
                 // Organic animated film grain
@@ -603,8 +663,8 @@ private class CinematicShaderProgramV3(
 
                 // Golden Light Leak transition sweep
                 if (uLightLeak > 0.01) {
-                    float diag = clamp(1.0 - abs((vTexSamplingCoord.x + vTexSamplingCoord.y) * 0.6 - (1.0 - uLightLeak)), 0.0, 1.0);
-                    col += vec3(1.0, 0.62, 0.22) * diag * uLightLeak * 0.85;
+                    float diag = clamp(1.0 - abs((vTexSamplingCoord.x + vTexSamplingCoord.y) * 0.6 - (1.0 - min(uLightLeak, 1.0))), 0.0, 1.0);
+                    col += vec3(1.0, 0.62, 0.22) * diag * min(uLightLeak, 1.1) * 0.88;
                 }
 
                 // Cinema Flash & Dip-to-Black transitions

@@ -50,10 +50,11 @@ class LocalVideoAnalyzer {
         frames: List<SampledFrame>,
         pacing: EditPacing,
         productionMode: ProductionMode,
-        previousSignatures: MutableList<Pair<Int, IntArray>>
+        previousSignatures: MutableList<Pair<Int, IntArray>>,
+        audioProfile: com.cinemaai.app.data.ClipAudioProfile? = null
     ): ClipAnalysis {
         if (frames.isEmpty()) {
-            return fallbackAnalysis(clip)
+            return fallbackAnalysis(clip, audioProfile)
         }
 
         val stats = frames.map { analyzeFrame(it) }
@@ -273,6 +274,21 @@ class LocalVideoAnalyzer {
             if (duplicateOf != null) append("متقاربة بصريًا مع #$duplicateOf.")
         }.trim()
 
+        // V9.0 FIX: Actually populate colorHistogram, avgContrast, deadHeadMs, deadTailMs, hasVisualDetail!
+        // Previously these were computed per frame in FrameStats and silently DROPPED!
+        val avgHist = FloatArray(12) { bin ->
+            (stats.map { it.colorHist[bin] }.average().toFloat()).coerceIn(0f, 1f)
+        }.toList()
+        val avgLumaStd = stats.map { it.lumaStd }.average().toFloat()
+        val avgContrastNorm = (avgLumaStd / 58f).coerceIn(0.65f, 1.45f)
+        val hasVisualDetail = stats.map { it.detailRatio }.average().toFloat() >= 0.42f
+        val deadHeadMs = if (clip.durationMs >= 5000L && stats.size >= 3 && stats.first().sharpness < avgSharp * 0.65f) {
+            minOf(450L, clip.durationMs / 10)
+        } else 0L
+        val deadTailMs = if (clip.durationMs >= 5000L && stats.size >= 3 && stats.last().sharpness < avgSharp * 0.65f) {
+            minOf(450L, clip.durationMs / 10)
+        } else 0L
+
         return ClipAnalysis(
             clipId = clip.id,
             userOrder = clip.userOrder,
@@ -293,7 +309,7 @@ class LocalVideoAnalyzer {
             fastMoCandidate = fastMo,
             recommendedStyleId = recommendedStyleId,
             directorNoteAr = directorNote,
-            analyzedBy = "local_cv_v3",
+            analyzedBy = "local_cv_v9",
             scoreOutOf100 = score,
             faceCount = maxFaces,
             faceCenterX = faceCenterX.coerceIn(0.15f, 0.85f),
@@ -315,7 +331,16 @@ class LocalVideoAnalyzer {
             highlightWindows = highlightWindows,
             inferredModeId = inferredModeId,
             recommendedTransitionId = recommendedTransition,
-            whiteBalanceTemp = wbTemp
+            whiteBalanceTemp = wbTemp,
+            colorHistogram = avgHist,
+            avgContrast = avgContrastNorm,
+            deadHeadMs = deadHeadMs,
+            deadTailMs = deadTailMs,
+            hasVisualDetail = hasVisualDetail,
+            hasDialogueLikely = audioProfile?.hasDialogueLikely ?: false,
+            audioRms = audioProfile?.rms ?: 0f,
+            audioNoiseScore = audioProfile?.noiseScore ?: 0,
+            speechDetectedReasonAr = audioProfile?.reasonAr ?: if (clip.hasAudio) "صوت أصلي غير مصنّف — مكتوم وقائيًا" else "بدون صوت أصلي"
         )
     }
 
@@ -701,7 +726,7 @@ class LocalVideoAnalyzer {
         return start to end
     }
 
-    private fun fallbackAnalysis(clip: ClipItem) = ClipAnalysis(
+    private fun fallbackAnalysis(clip: ClipItem, audioProfile: com.cinemaai.app.data.ClipAudioProfile? = null) = ClipAnalysis(
         clipId = clip.id,
         userOrder = clip.userOrder,
         avgBrightness = 128,
@@ -721,7 +746,11 @@ class LocalVideoAnalyzer {
         fastMoCandidate = false,
         recommendedStyleId = "cinematic_warm",
         directorNoteAr = "تحليل محلي قياسي — تم الحفاظ على المقطع وفق ترتيبك.",
-        analyzedBy = "local_cv_v3",
-        scoreOutOf100 = 75
+        analyzedBy = "local_cv_v9",
+        scoreOutOf100 = 75,
+        hasDialogueLikely = audioProfile?.hasDialogueLikely ?: false,
+        audioRms = audioProfile?.rms ?: 0f,
+        audioNoiseScore = audioProfile?.noiseScore ?: 0,
+        speechDetectedReasonAr = audioProfile?.reasonAr ?: if (clip.hasAudio) "صوت أصلي غير مصنّف — مكتوم وقائيًا" else "بدون صوت أصلي"
     )
 }

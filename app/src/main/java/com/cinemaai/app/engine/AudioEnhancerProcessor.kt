@@ -78,13 +78,26 @@ class AudioEnhancerProcessor(
                 val arcMul = gainEnvelopePoints[i0] + (gainEnvelopePoints[i1] - gainEnvelopePoints[i0]) * frac
                 env *= arcMul.coerceIn(0f, 1.25f)
             }
+            if (baseGain <= 0.0005f) {
+                // Fast clean digital mute for auto-muted non-dialogue clips (ZERO background hiss!)
+                for (ch in 0 until channelCount) {
+                    if (inputBuffer.remaining() >= 2) {
+                        inputBuffer.short
+                        outBuf.putShort(0)
+                    }
+                }
+                continue
+            }
+
             if (fadeInFrames > 0L && frameIdx < fadeInFrames) {
-                env *= (frameIdx.toFloat() / fadeInFrames.toFloat()).coerceIn(0f, 1f)
+                val t = (frameIdx.toFloat() / fadeInFrames.toFloat()).coerceIn(0f, 1f)
+                env *= (0.5f - 0.5f * kotlin.math.cos(t * PI).toFloat())
             }
             if (fadeOutFrames > 0L && totalFrames > fadeOutFrames) {
                 val rem = totalFrames - frameIdx
                 if (rem <= fadeOutFrames) {
-                    env *= (rem.toFloat() / fadeOutFrames.toFloat()).coerceIn(0f, 1f)
+                    val t = (rem.toFloat() / fadeOutFrames.toFloat()).coerceIn(0f, 1f)
+                    env *= (0.5f - 0.5f * kotlin.math.cos(t * PI).toFloat())
                 }
             }
 
@@ -100,17 +113,17 @@ class AudioEnhancerProcessor(
                         x = y
                     }
 
-                    // 2) Gentle soft noise gate for quiet hiss
-                    if (enableSpeechEnhance && abs(x) < 0.008f) {
-                        x *= 0.45f
+                    // 2) Soft noise gate for quiet background hiss/AC hum
+                    if (enableSpeechEnhance && abs(x) < 0.015f) {
+                        x *= 0.28f
                     }
 
-                    // 3) Subtle clarity presence boost for voices/laughter
+                    // 3) Restrained clarity lift for verified dialogue (never over-boosts noise!)
                     if (enableSpeechEnhance) {
-                        x *= 1.15f
+                        x *= 1.06f
                     }
 
-                    // 4) Gain & smooth fades
+                    // 4) Gain, emotional envelope & cosine crossfade
                     x *= env
 
                     // 5) Soft peak limiter (eliminates harsh clipping)

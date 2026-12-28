@@ -12,11 +12,32 @@ android {
         applicationId = "com.cinemaai.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "8.0.0"
+        versionCode = 9
+        versionName = "9.0.0"
 
         vectorDrawables {
             useSupportLibrary = true
+        }
+    }
+
+    val keystorePath = System.getenv("CINEMA_KEYSTORE_PATH")
+    val keystorePass = System.getenv("CINEMA_KEYSTORE_PASSWORD")
+    val keyAliasVal = System.getenv("CINEMA_KEY_ALIAS")
+    val keyPassVal = System.getenv("CINEMA_KEY_PASSWORD")
+    val hasPersistentKeystore = !keystorePath.isNullOrBlank() &&
+        !keystorePass.isNullOrBlank() &&
+        !keyAliasVal.isNullOrBlank() &&
+        !keyPassVal.isNullOrBlank() &&
+        file(keystorePath).exists()
+
+    signingConfigs {
+        if (hasPersistentKeystore) {
+            create("persistent") {
+                storeFile = file(keystorePath!!)
+                storePassword = keystorePass
+                keyAlias = keyAliasVal
+                keyPassword = keyPassVal
+            }
         }
     }
 
@@ -27,10 +48,16 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (hasPersistentKeystore) {
+                signingConfig = signingConfigs.getByName("persistent")
+            }
         }
         debug {
             applicationIdSuffix = ""
             isDebuggable = true
+            if (hasPersistentKeystore) {
+                signingConfig = signingConfigs.getByName("persistent")
+            }
         }
     }
 

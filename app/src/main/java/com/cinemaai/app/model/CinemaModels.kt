@@ -496,7 +496,12 @@ data class ClipAnalysis(
     val avgContrast: Float = 1.0f,
     val deadHeadMs: Long = 0L,
     val deadTailMs: Long = 0L,
-    val hasVisualDetail: Boolean = false
+    val hasVisualDetail: Boolean = false,
+    // v9.0 real on-device clip audio analysis for smart muting & speech ducking
+    val hasDialogueLikely: Boolean = false,
+    val audioRms: Float = 0f,
+    val audioNoiseScore: Int = 0,
+    val speechDetectedReasonAr: String = "لم يُفحص الصوت"
 )
 
 data class MusicAnalysis(
@@ -576,7 +581,13 @@ data class ClipEditDecision(
     // v7.0 Executable EDL exact timeline positions & multi-shot source index
     val timelineStartMs: Long = 0L,
     val timelineEndMs: Long = 0L,
-    val subShotIndex: Int = 1
+    val subShotIndex: Int = 1,
+    // v9.0 real executed two-sided transition + smart per-clip audio muting/gain
+    val outgoingTransitionKind: TransitionKind = TransitionKind.HARD_CUT,
+    val outgoingTransitionDurationMs: Long = 0L,
+    val originalAudioMuted: Boolean = true,
+    val originalAudioGain: Float = 0f,
+    val originalAudioReasonAr: String = "مكتوم تلقائيًا لإبراز الموسيقى السينمائية"
 ) {
     val effectiveDurationMs: Long
         get() = ((trimEndMs - trimStartMs) / speed.coerceAtLeast(0.45f)).toLong().coerceAtLeast(450L)
@@ -705,7 +716,9 @@ data class EditPlan(
     val multiShotCount: Int = 0,
     val musicContinuous: Boolean = true,
     val musicLoopModeAr: String = "مقطوعة موحدة مستمرة",
-    val edlHash: String = ""
+    val edlHash: String = "",
+    // v9.0 exact .cube LUT file ref actually burned into the exported MP4 frames
+    val lutRefUsed: String? = null
 ) {
     val totalDurationMs: Long
         get() = clips.sumOf { it.effectiveDurationMs }
@@ -744,10 +757,11 @@ data class ProjectSettings(
     val musicUriString: String? = null,
     val musicTitle: String? = null,
     val musicLicenseAr: String = "مدمج مرخّص للاستخدام التجاري",
-    val musicVolume: Float = 0.72f,
-    val originalVolume: Float = 0.40f,
-    val sfxVolume: Float = 0.45f,
+    val musicVolume: Float = 0.80f,
+    val originalVolume: Float = 0.36f,
+    val sfxVolume: Float = 0.48f,
     val keepOriginalAudio: Boolean = true,
+    val autoMuteNonDialogue: Boolean = true, // v9.0: Auto-mute noisy/non-dialogue clips so unified music stays smooth!
     val enableBeatSync: Boolean = true,
     val enableAudioEnhance: Boolean = true,
     val enableAudioDucking: Boolean = true,
@@ -807,7 +821,18 @@ data class ExportVerificationReport(
     val hasAudioTrack: Boolean,
     val actualWidth: Int,
     val actualHeight: Int,
-    val summaryAr: String
+    val summaryAr: String,
+    // v9.0 real runtime proof measured on device from raw clips vs exported MP4
+    val musicTrackUsedAr: String = "",
+    val mutedShotsCount: Int = 0,
+    val keptDialogueShotsCount: Int = 0,
+    val lutRefUsed: String? = null,
+    val rawAvgLuma: Float = -1f,
+    val exportAvgLuma: Float = -1f,
+    val rawAvgSat: Float = -1f,
+    val exportAvgSat: Float = -1f,
+    val colorDeltaMeasured: Float = -1f,
+    val renderAuditLogAr: String = ""
 )
 
 data class ExportResult(

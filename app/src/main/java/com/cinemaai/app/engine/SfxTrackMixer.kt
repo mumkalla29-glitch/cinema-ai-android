@@ -24,8 +24,9 @@ class SfxTrackMixer(private val context: Context) {
 
     fun buildMixedSfxWav(totalDurationMs: Long, cues: List<SfxCue>, outFile: File): File? {
         if (cues.isEmpty() || totalDurationMs <= 500L) return null
-        val targetRate = 22050 // compact memory (~2.6 MB for 60s mono 16-bit), crystal clear for whoosh/riser/impact
-        val maxDurMs = totalDurationMs.coerceAtMost(180_000L) // cap 3 min safety
+        // 44.1kHz stereo matches bundled .m4a music tracks cleanly inside Media3 Transformer AudioMixer!
+        val targetRate = 44100
+        val maxDurMs = totalDurationMs.coerceAtMost(120_000L) // cap 2 min (~20 MB max for stereo PCM)
         val totalSamples = ((maxDurMs * targetRate) / 1000L).toInt()
         if (totalSamples <= 0) return null
 
@@ -57,14 +58,21 @@ class SfxTrackMixer(private val context: Context) {
 
         if (!placedAny) return null
         if (outFile.exists()) outFile.delete()
-        writeWav16Mono(outFile, targetRate, mix)
+        writeWav16Stereo(outFile, targetRate, mix)
         return outFile
     }
 
     private fun decodeRawResToMonoPcm(resName: String, targetRate: Int): ShortArray {
         val resId = context.resources.getIdentifier(resName, "raw", context.packageName)
         if (resId == 0) return ShortArray(0)
-        val uri = Uri.parse("android.resource://${context.packageName}/$resId")
+        // Copy raw resource to real cache file for 100% reliable MediaExtractor decoding on all Android versions
+        val cacheDir = File(context.cacheDir, "audio_cache").apply { mkdirs() }
+        val rawFile = File(cacheDir, "$resName.m4a")
+        if (!rawFile.exists() || rawFile.length() < 64L) {
+            context.resources.openRawResource(resId).use { inp ->
+                FileOutputStream(rawFile).use { out -> inp.copyTo(out) }
+            }
+        }
 
         val extractor = MediaExtractor()
         val rawSamples = ArrayList<Short>()
@@ -72,7 +80,7 @@ class SfxTrackMixer(private val context: Context) {
         var channels = 2
 
         try {
-            extractor.setDataSource(context, uri, null)
+            extractor.setDataSource(rawFile.absolutePath)
             var trackIdx = -1
             var format: MediaFormat? = null
             for (i in 0 until extractor.trackCount) {
@@ -142,7 +150,7 @@ class SfxTrackMixer(private val context: Context) {
         if (rawSamples.isEmpty()) return ShortArray(0)
         if (srcRate == targetRate) return rawSamples.toShortArray()
 
-        // Fast linear resample to targetRate
+        // Linear resample to targetRate
         val ratio = srcRate.toFloat() / targetRate.toFloat()
         val outLen = (rawSamples.size / ratio).toInt().coerceAtLeast(1)
         return ShortArray(outLen) { i ->
@@ -151,8 +159,9 @@ class SfxTrackMixer(private val context: Context) {
         }
     }
 
-    private fun writeWav16Mono(file: File, sampleRate: Int, samples: FloatArray) {
-        val dataBytes = samples.size * 2
+    private fun writeWav16Stereo(file: File, sampleRate: Int, monoSamples: FloatArray) {
+        val channels = 2
+        val dataBytes = monoSamples.size * channels * 2
         val byteBuf = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
         byteBuf.put("RIFF".toByteArray())
         byteBuf.putInt(36 + dataBytes)
@@ -160,24 +169,26 @@ class SfxTrackMixer(private val context: Context) {
         byteBuf.put("fmt ".toByteArray())
         byteBuf.putInt(16) // PCM chunk size
         byteBuf.putShort(1) // PCM format
-        byteBuf.putShort(1) // Mono
+        byteBuf.putShort(channels.toShort()) // Stereo
         byteBuf.putInt(sampleRate)
-        byteBuf.putInt(sampleRate * 2) // byte rate
-        byteBuf.putShort(2) // block align
+        byteBuf.putInt(sampleRate * channels * 2) // byte rate
+        byteBuf.putShort((channels * 2).toShort()) // block align
         byteBuf.putShort(16) // bits per sample
         byteBuf.put("data".toByteArray())
         byteBuf.putInt(dataBytes)
 
         FileOutputStream(file).use { fos ->
             fos.write(byteBuf.array())
-            val outChunk = ByteBuffer.allocate(minOf(8192, dataBytes)).order(ByteOrder.LITTLE_ENDIAN)
-            for (s in samples) {
+            val outChunk = ByteBuffer.allocate(minOf(16384, dataBytes.coerceAtLeast(4))).order(ByteOrder.LITTLE_ENDIAN)
+            for (s in monoSamples) {
                 val clamped = s.coerceIn(-0.98f, 0.98f)
-                outChunk.putShort((clamped * 32767f).toInt().toShort())
-                if (!outChunk.hasRemaining()) {
+                val v = (clamped * 32767f).toInt().toShort()
+                if (outChunk.remaining() < 4) {
                     fos.write(outChunk.array(), 0, outChunk.position())
                     outChunk.clear()
                 }
+                outChunk.putShort(v)
+                outChunk.putShort(v)
             }
             if (outChunk.position() > 0) {
                 fos.write(outChunk.array(), 0, outChunk.position())
