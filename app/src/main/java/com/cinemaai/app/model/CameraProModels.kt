@@ -90,7 +90,11 @@ data class CameraLensInfo(
     val supportedVideoSizes: List<CameraSizeOption>,
     val supportedFps: List<Int>,
     val highSpeed120Supported: Boolean,
-    val hardwareLevelLabel: String
+    val hardwareLevelLabel: String,
+    val supportsOis: Boolean = false,
+    val supportsEis: Boolean = false,
+    val supportsHdr10Bit: Boolean = false,
+    val sensorOrientationDeg: Int = 90
 ) {
     val displayLabelAr: String
         get() = if (equivalent35Mm > 0) "${category.labelAr} (${equivalent35Mm}mm)" else category.labelAr
@@ -105,10 +109,12 @@ data class CameraImageControls(
     val contrast: Float = 0f,       // -0.5 .. +0.5
     val saturation: Float = 0f,     // -0.8 .. +0.8
     val sharpness: Float = 0.12f,   // 0.0 .. 1.0
-    val highlights: Float = 0f,     // -0.5 .. +0.5
-    val shadows: Float = 0f,        // -0.5 .. +0.5
+    val highlights: Float = 0f,     // -0.5 .. +0.5 (gpuimage-plus cubic spline!)
+    val shadows: Float = 0f,        // -0.5 .. +0.5 (gpuimage-plus cubic spline!)
     val temperature: Float = 0f,    // -0.5 .. +0.5
-    val tint: Float = 0f            // -0.5 .. +0.5
+    val tint: Float = 0f,           // -0.5 .. +0.5
+    val dehaze: Float = 0f,         // 0.0 .. 0.45 (gpuimage-plus atmospheric dehaze!)
+    val denoise: Float = 0f         // 0.0 .. 0.80 (gpuimage-plus bilateral edge-preserving!)
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("exposure", exposure.toDouble())
@@ -119,6 +125,8 @@ data class CameraImageControls(
         put("shadows", shadows.toDouble())
         put("temperature", temperature.toDouble())
         put("tint", tint.toDouble())
+        put("dehaze", dehaze.toDouble())
+        put("denoise", denoise.toDouble())
     }
 
     companion object {
@@ -132,7 +140,9 @@ data class CameraImageControls(
                 highlights = o.optDouble("highlights", 0.0).toFloat().coerceIn(-0.5f, 0.5f),
                 shadows = o.optDouble("shadows", 0.0).toFloat().coerceIn(-0.5f, 0.5f),
                 temperature = o.optDouble("temperature", 0.0).toFloat().coerceIn(-0.5f, 0.5f),
-                tint = o.optDouble("tint", 0.0).toFloat().coerceIn(-0.5f, 0.5f)
+                tint = o.optDouble("tint", 0.0).toFloat().coerceIn(-0.5f, 0.5f),
+                dehaze = o.optDouble("dehaze", 0.0).toFloat().coerceIn(0f, 0.45f),
+                denoise = o.optDouble("denoise", 0.0).toFloat().coerceIn(0f, 0.80f)
             )
         }
     }
@@ -151,7 +161,8 @@ data class CameraManualControls(
     val kelvin: Int = 5500,
     val wbTint: Float = 0f, // -1.0 .. +1.0
     val zoomRatio: Float = 1.0f,
-    val torchEnabled: Boolean = false
+    val torchEnabled: Boolean = false,
+    val stabilizationEnabled: Boolean = true
 )
 
 data class CameraMonitoringFlags(

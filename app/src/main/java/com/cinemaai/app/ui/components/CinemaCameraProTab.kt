@@ -999,13 +999,27 @@ private fun ManualControlsDrawer(
         Text("جارٍ قراءة إمكانات كاميرا الهاتف...", fontSize = 11.sp, color = CinemaMuted)
         return
     }
-    Text("المستوى البرمجي للعتاد: ${lens.hardwareLevelLabel}", fontSize = 9.sp, color = CinemaMuted)
+    // Real hardware capability badges (android/camera-samples best practices!)
+    val capsList = buildList {
+        add(lens.hardwareLevelLabel)
+        if (lens.supportsOis) add("تثبيت بصري")
+        if (lens.supportsEis) add("تثبيت إلكتروني")
+        if (lens.supportsHdr10Bit) add("HDR 10-bit")
+    }
+    Text("قدرات العتاد الفعلية: ${capsList.joinToString(" • ")}", fontSize = 9.sp, color = CinemaAccentBright)
 
-    // Exposure / ISO / Shutter
+    // Exposure / ISO / Shutter + Real Stabilization Toggle
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         FilterChip(selected = controls.isoAuto, onClick = { onControlsChange(controls.copy(isoAuto = !controls.isoAuto)) }, label = { Text("حساسية تلقائية", fontSize = 10.sp) })
         if (lens.supportsAeLock) {
             FilterChip(selected = controls.aeLock, onClick = { onControlsChange(controls.copy(aeLock = !controls.aeLock)) }, label = { Text("قفل التعريض", fontSize = 10.sp) })
+        }
+        if (lens.supportsOis || lens.supportsEis) {
+            FilterChip(
+                selected = controls.stabilizationEnabled,
+                onClick = { onControlsChange(controls.copy(stabilizationEnabled = !controls.stabilizationEnabled)) },
+                label = { Text("تثبيت الفيديو", fontSize = 10.sp) }
+            )
         }
     }
     if (lens.supportsManualSensor) {
@@ -1075,7 +1089,7 @@ private fun ManualControlsDrawer(
         onControlsChange(controls.copy(zoomRatio = it))
     }
 
-    // 8 GPU Image Controls
+    // 10 GPU Image Controls (including gpuimage-plus MIT cubic shadow/highlight, dehaze & bilateral denoise!)
     HorizontalDivider(color = CinemaBorder)
     Text("ضبط الصورة السينمائية (مباشر على GPU)", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = CinemaAccentBright)
     LabeledSlider("التعريض", "${(imageControls.exposure * 100).toInt()}", imageControls.exposure, -1f..1f) { onImageChange(imageControls.copy(exposure = it)) }
@@ -1086,6 +1100,8 @@ private fun ManualControlsDrawer(
     LabeledSlider("الظلال", "${(imageControls.shadows * 100).toInt()}", imageControls.shadows, -0.5f..0.5f) { onImageChange(imageControls.copy(shadows = it)) }
     LabeledSlider("الحرارة", "${(imageControls.temperature * 100).toInt()}", imageControls.temperature, -0.5f..0.5f) { onImageChange(imageControls.copy(temperature = it)) }
     LabeledSlider("الدرجة اللونية", "${(imageControls.tint * 100).toInt()}", imageControls.tint, -0.5f..0.5f) { onImageChange(imageControls.copy(tint = it)) }
+    LabeledSlider("إزالة الضباب", "${(imageControls.dehaze * 100).toInt()}%", imageControls.dehaze, 0f..0.45f) { onImageChange(imageControls.copy(dehaze = it)) }
+    LabeledSlider("تنعيم ضوضاء الليل", "${(imageControls.denoise * 100).toInt()}%", imageControls.denoise, 0f..0.80f) { onImageChange(imageControls.copy(denoise = it)) }
 }
 
 @Composable
@@ -1125,7 +1141,7 @@ private fun FiltersDrawer(
         }
     }
 
-    LabeledSlider("شدة الفلتر", "${(lutIntensity * 100).toInt()}%", lutIntensity, 0f..1f, onChange = onIntensity)
+    LabeledSlider("شدة الفلتر", "${(lutIntensity * 100).toInt()}%", lutIntensity, 0f..1f, onValueChange = onIntensity)
 
     // 20 Real .cube Filters Carousel
     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

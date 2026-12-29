@@ -203,11 +203,26 @@ class CinemaCamera2Controller(
         }
 
         val hwLevel = when (ch.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)) {
-            CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEVEL_3 -> "LEVEL_3"
+            CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_3 -> "LEVEL_3"
             CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_FULL -> "FULL"
             CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED -> "LIMITED"
             else -> "LEGACY"
         }
+
+        // android/camera-samples best practices: query real OIS, EIS, 10-bit HDR, and sensor orientation
+        val oisModes = ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION) ?: IntArray(0)
+        val supportsOis = oisModes.contains(CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON)
+        val eisModes = ch.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES) ?: IntArray(0)
+        val supportsEis = eisModes.contains(CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON)
+        val supportsHdr10Bit = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            runCatching {
+                caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_DYNAMIC_RANGE_TEN_BIT) &&
+                    (ch.get(CameraCharacteristics.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES)?.supportedProfiles?.any {
+                        it != android.hardware.camera2.params.DynamicRangeProfiles.STANDARD
+                    } == true)
+            }.getOrDefault(false)
+        } else false
+        val sensorOrientationDeg = ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: if (isFront) 270 else 90
 
         return CameraLensInfo(
             cameraId = cameraId,
@@ -236,7 +251,11 @@ class CinemaCamera2Controller(
             supportedVideoSizes = videoSizes,
             supportedFps = fpsSet.sorted(),
             highSpeed120Supported = hs120,
-            hardwareLevelLabel = hwLevel
+            hardwareLevelLabel = hwLevel,
+            supportsOis = supportsOis,
+            supportsEis = supportsEis,
+            supportsHdr10Bit = supportsHdr10Bit,
+            sensorOrientationDeg = sensorOrientationDeg
         )
     }
 
@@ -438,6 +457,20 @@ class CinemaCamera2Controller(
                 val top = rect.centerY() - cropH / 2
                 b.set(CaptureRequest.SCALER_CROP_REGION, Rect(left, top, left + cropW, top + cropH))
             }
+        }
+
+        // Video Stabilization (android/camera-samples best practice: real OIS/EIS hardware gating!)
+        if (lens.supportsEis) {
+            b.set(
+                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                if (c.stabilizationEnabled) CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON else CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
+            )
+        }
+        if (lens.supportsOis && !lens.supportsEis) {
+            b.set(
+                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                if (c.stabilizationEnabled) CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON else CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF
+            )
         }
 
         // Torch / Flash

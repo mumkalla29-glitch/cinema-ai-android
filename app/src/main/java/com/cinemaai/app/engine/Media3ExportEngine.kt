@@ -167,7 +167,7 @@ class Media3ExportEngine(private val context: Context) {
                 camMeta.lutEnabled &&
                 camMeta.lutMode == com.cinemaai.app.model.CameraLutMode.ORIGINAL_PLUS_METADATA &&
                 camMeta.lutRef.isNotBlank() &&
-                plan.customLutUriString.isNullOrBlank()
+                effectiveLutRef.isNullOrBlank()
             ) {
                 com.cinemaai.app.engine.LutLibraryEngine.parseLutFromRef(context, camMeta.lutRef)?.atlasBitmap ?: lutBitmap
             } else {

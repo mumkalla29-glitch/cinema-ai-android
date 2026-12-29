@@ -335,6 +335,8 @@ class CinemaGlCameraRenderer(
         GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uShadows"), ic.shadows.coerceIn(-0.5f, 0.5f))
         GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uTemp"), ic.temperature.coerceIn(-0.5f, 0.5f))
         GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uTint"), ic.tint.coerceIn(-0.5f, 0.5f))
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uDehaze"), ic.dehaze.coerceIn(0f, 0.45f))
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uDenoise"), ic.denoise.coerceIn(0f, 0.80f))
         GLES20.glUniform2f(GLES20.glGetUniformLocation(program, "uTexel"), 1f / viewW.coerceAtLeast(1), 1f / viewH.coerceAtLeast(1))
 
         // Overlays strictly PREVIEW-ONLY so recorded MP4 is always spotless!
@@ -396,30 +398,14 @@ class CinemaGlCameraRenderer(
             }
         }
 
-        // Sharpness (edge gradient mean) for live Focus Score
-        var gradSum = 0f
-        var gradCnt = 0
-        for (y in 1 until readH - 1) {
-            for (x in 1 until readW - 1) {
-                val c = curLuma[y * readW + x].toInt() and 0xFF
-                val dx = abs(c - (curLuma[y * readW + (x + 1)].toInt() and 0xFF))
-                val dy = abs(c - (curLuma[(y + 1) * readW + x].toInt() and 0xFF))
-                gradSum += (dx + dy)
-                gradCnt++
-            }
-        }
-        val focusScore = ((gradSum / maxOf(1, gradCnt)) / 42f).coerceIn(0f, 1f)
+        // OpenCV-inspired 3x3 Laplacian variance sharpness metric (CinemaVisionEngine)
+        val focusScore = com.cinemaai.app.engine.CinemaVisionEngine.normalizedFocusScore(curLuma, readW, readH)
 
-        // Frame-to-frame diff for live Shake Alert
-        var shake = 0f
+        // OpenCV-inspired coarse block-matching optical flow (separates smooth pans from real handheld shake!)
         val prev = prevLumaSmall
-        if (prev != null && prev.size == curLuma.size) {
-            var diff = 0f
-            for (i in curLuma.indices) {
-                diff += abs((curLuma[i].toInt() and 0xFF) - (prev[i].toInt() and 0xFF))
-            }
-            shake = ((diff / totalPx) / 38f).coerceIn(0f, 1f)
-        }
+        val shake = if (prev != null && prev.size == curLuma.size) {
+            com.cinemaai.app.engine.CinemaVisionEngine.estimateGlobalMotionBlockMatch(prev, curLuma, readW, readH).shakeScore
+        } else 0f
         prevLumaSmall = curLuma
 
         val maxBin = hist.maxOrNull()?.coerceAtLeast(1) ?: 1
@@ -515,6 +501,8 @@ class CinemaGlCameraRenderer(
             uniform float uShadows;
             uniform float uTemp;
             uniform float uTint;
+            uniform float uDehaze;
+            uniform float uDenoise;
             uniform vec2 uTexel;
             uniform float uCompareSplit;
             uniform float uZebra;
@@ -538,6 +526,24 @@ class CinemaGlCameraRenderer(
                 return mix(c0, c1, f);
             }
 
+            // MIT Shader adapted from wysaid/android-gpuimage-plus cgeShadowHighlightAdjust.cpp
+            vec3 applyCubicShadowHighlight(vec3 src, float hiAmt, float shAmt) {
+                float d = clamp(1.0 + shAmt * 0.68, 0.2, 1.8);
+                float l = clamp(1.0 - hiAmt * 0.68, 0.2, 1.8);
+                vec3 s2 = src * src;
+                vec3 s3 = s2 * src;
+                vec3 cLow = 4.0 * (d - 1.0) * s3 + 4.0 * (1.0 - d) * s2 + d * src;
+                vec3 cHigh = 4.0 * (l - 1.0) * s3 + 8.0 * (1.0 - l) * s2 + (5.0 * l - 4.0) * src + (1.0 - l);
+                return clamp(mix(cLow, cHigh, step(0.5, src)), 0.0, 1.0);
+            }
+
+            // MIT Shader adapted from wysaid/android-gpuimage-plus cgeHazeFilter.cpp
+            vec3 applyDehaze(vec3 c, float amt) {
+                if (amt <= 0.01) return c;
+                float d = clamp(amt * 0.55, 0.0, 0.35);
+                return clamp((c - vec3(d)) / max(0.25, 1.0 - d), 0.0, 1.0);
+            }
+
             vec3 applyFalseColor(float l) {
                 if (l < 0.06) return vec3(0.45, 0.0, 0.65);
                 if (l < 0.16) return vec3(0.05, 0.25, 0.90);
@@ -552,6 +558,24 @@ class CinemaGlCameraRenderer(
                 vec3 orig = texture2D(uTexSampler, vTexCoord).rgb;
                 vec3 col = orig;
 
+                // Fast luminance-adaptive edge-preserving bilateral denoise (gpuimage-plus MIT concept)
+                if (uDenoise > 0.02) {
+                    float lumC = dot(col, vec3(0.299, 0.587, 0.114));
+                    float distNorm = mix(10.0, 4.5, uDenoise) * (1.5 / (0.5 + lumC));
+                    vec2 offX = vec2(uTexel.x * 1.4, 0.0);
+                    vec2 offY = vec2(0.0, uTexel.y * 1.4);
+                    vec3 s1 = texture2D(uTexSampler, vTexCoord + offX).rgb;
+                    vec3 s2 = texture2D(uTexSampler, vTexCoord - offX).rgb;
+                    vec3 s3 = texture2D(uTexSampler, vTexCoord + offY).rgb;
+                    vec3 s4 = texture2D(uTexSampler, vTexCoord - offY).rgb;
+                    float w1 = max(0.0, 1.0 - min(1.0, distance(col, s1) * distNorm));
+                    float w2 = max(0.0, 1.0 - min(1.0, distance(col, s2) * distNorm));
+                    float w3 = max(0.0, 1.0 - min(1.0, distance(col, s3) * distNorm));
+                    float w4 = max(0.0, 1.0 - min(1.0, distance(col, s4) * distNorm));
+                    float wSum = 1.0 + w1 + w2 + w3 + w4;
+                    col = mix(col, (col + s1 * w1 + s2 * w2 + s3 * w3 + s4 * w4) / wSum, uDenoise);
+                }
+
                 // Subtle sharpening (edge aware)
                 if (uSharpness > 0.02) {
                     vec3 nb = (
@@ -563,23 +587,26 @@ class CinemaGlCameraRenderer(
                     col = clamp(col + (col - nb) * (uSharpness * 0.85), 0.0, 1.0);
                 }
 
-                // 8 Image Controls
+                // Atmospheric dehaze (cgeHazeFilter MIT)
+                col = applyDehaze(col, uDehaze);
+
+                // Exposure, Temperature & Tint
                 col = clamp(col + vec3(uExposure * 0.35), 0.0, 1.0);
                 col.r = clamp(col.r + uTemp * 0.22 + uTint * 0.10, 0.0, 1.0);
                 col.g = clamp(col.g - uTint * 0.16, 0.0, 1.0);
                 col.b = clamp(col.b - uTemp * 0.22 + uTint * 0.10, 0.0, 1.0);
 
-                float luma0 = dot(col, vec3(0.2126, 0.7152, 0.0722));
-                float shMask = 1.0 - smoothstep(0.0, 0.48, luma0);
-                float hiMask = smoothstep(0.52, 1.0, luma0);
-                col = clamp(col + vec3(uShadows * 0.28 * shMask + uHighlights * 0.28 * hiMask), 0.0, 1.0);
+                // Cubic spline Shadow & Highlight recovery (cgeShadowHighlightAdjust MIT)
+                if (abs(uShadows) > 0.01 || abs(uHighlights) > 0.01) {
+                    col = applyCubicShadowHighlight(col, uHighlights, uShadows);
+                }
 
                 col = clamp((col - 0.5) * (1.0 + uContrast) + 0.5, 0.0, 1.0);
                 float luma1 = dot(col, vec3(0.2126, 0.7152, 0.0722));
                 col = clamp(mix(vec3(luma1), col, 1.0 + uSaturation), 0.0, 1.0);
 
-                // REAL 3D .cube LUT (exact same sampling math as export!)
-                if (uHasLut > 0.5) {
+                // REAL 3D .cube LUT with 0.015 deadband bypass (cgeLookupFilter MIT optimization!)
+                if (uHasLut > 0.5 && uLutStrength >= 0.015) {
                     vec3 lutCol = sampleLut3D(col);
                     col = mix(col, lutCol, uLutStrength);
                 }

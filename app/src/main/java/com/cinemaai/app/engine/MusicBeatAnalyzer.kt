@@ -132,16 +132,21 @@ class MusicBeatAnalyzer(private val context: Context) {
         val maxE = (energyFrames.maxOrNull() ?: 1f).coerceAtLeast(0.001f)
         val normEnergy = energyFrames.map { (it / maxE).coerceIn(0f, 1f) }
 
-        // Onset flux = positive derivative of energy
+        // librosa-inspired (ISC) log-compressed onset strength envelope (handles quiet + loud passages fairly!)
+        val logEnergy = FloatArray(normEnergy.size) { i -> kotlin.math.ln(1f + 9f * normEnergy[i]) }
         val onset = FloatArray(normEnergy.size)
-        for (i in 1 until normEnergy.size) {
-            onset[i] = max(0f, normEnergy[i] - normEnergy[i - 1])
+        for (i in 1 until logEnergy.size) {
+            onset[i] = max(0f, logEnergy[i] - logEnergy[i - 1])
         }
+        val maxOnset = (onset.maxOrNull() ?: 1f).coerceAtLeast(0.001f)
+        for (i in onset.indices) onset[i] = (onset[i] / maxOnset).coerceIn(0f, 1f)
 
-        // Autocorrelation BPM estimation (70..155 BPM -> lag in 25ms hops)
+        // librosa-style autocorrelation BPM estimation WITH Gaussian log-tempo prior (reduces half/double-time errors!)
+        val priorCenter = 112.0
+        val priorSigmaOctaves = 0.65
         var bestBpm = bpmHint.coerceIn(70, 150)
         var bestScore = -1f
-        for (bpm in 70..155 step 2) {
+        for (bpm in 70..160 step 2) {
             val lag = ((60_000f / bpm) / hopMs).toInt().coerceAtLeast(8)
             if (lag >= onset.size) continue
             var sum = 0f
@@ -150,22 +155,30 @@ class MusicBeatAnalyzer(private val context: Context) {
                 sum += onset[i] * onset[i + lag]
                 cnt++
             }
-            val score = if (cnt > 0) sum / cnt else 0f
+            val rawCorr = if (cnt > 0) sum / cnt else 0f
+            val logDist = kotlin.math.log2(bpm.toDouble() / priorCenter)
+            val tempoPrior = kotlin.math.exp(-0.5 * (logDist / priorSigmaOctaves) * (logDist / priorSigmaOctaves)).toFloat()
+            val score = rawCorr * (0.45f + 0.55f * tempoPrior)
             if (score > bestScore) {
                 bestScore = score
                 bestBpm = bpm
             }
         }
 
-        // Extract beat peaks aligned to adaptive threshold
-        val avgOnset = onset.average().toFloat()
-        val thresh = (avgOnset * 1.45f).coerceAtLeast(0.04f)
-        val minGapMs = ((60_000f / bestBpm) * 0.65f).toLong().coerceAtLeast(280L)
+        // librosa-style adaptive local-mean/median peak picking (prevents missing soft downbeats or double-triggering drops!)
+        val minGapMs = ((60_000f / bestBpm) * 0.68f).toLong().coerceAtLeast(280L)
+        val winHalf = 10 // ±250ms local window
         val beats = mutableListOf<Long>()
         var lastBeatMs = -minGapMs
         for (i in 1 until onset.size - 1) {
             val tMs = i * hopMs
-            if (onset[i] >= thresh && onset[i] >= onset[i - 1] && onset[i] >= onset[i + 1] && (tMs - lastBeatMs) >= minGapMs) {
+            val lo = max(0, i - winHalf)
+            val hi = minOf(onset.lastIndex, i + winHalf)
+            var localSum = 0f
+            for (j in lo..hi) localSum += onset[j]
+            val localMean = localSum / (hi - lo + 1)
+            val adaptiveThresh = (localMean * 1.48f + 0.055f).coerceAtLeast(0.08f)
+            if (onset[i] >= adaptiveThresh && onset[i] >= onset[i - 1] && onset[i] >= onset[i + 1] && (tMs - lastBeatMs) >= minGapMs) {
                 beats.add(tMs)
                 lastBeatMs = tMs
             }

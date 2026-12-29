@@ -587,8 +587,8 @@ private class CinematicShaderProgramV3(
                 }
                 vec3 matchedOrig = col;
 
-                // Grade: Real 3D .cube LUT + subtle cinema polish OR calibrated split-tone fallback
-                if (uHasLut > 0.5) {
+                // Grade: Real 3D .cube LUT (with cgeLookupFilter MIT 0.015 deadband bypass) OR calibrated split-tone fallback
+                if (uHasLut > 0.5 && uLutStrength >= 0.015) {
                     vec3 lutCol = sampleLut3D(col);
                     // Preserve subtle film contrast/split character from the style
                     float lutLuma = dot(lutCol, vec3(0.2126, 0.7152, 0.0722));
