@@ -40,6 +40,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.cinemaai.app.camera.*
 import com.cinemaai.app.engine.LutLibraryEngine
 import com.cinemaai.app.model.*
@@ -61,6 +64,15 @@ private enum class CameraDrawerPanel(val labelAr: String) {
     SESSION("لقطاتي")
 }
 
+private enum class CameraLiveState(val labelAr: String) {
+    STARTING("جارٍ تشغيل الكاميرا..."),
+    LIVE("مباشر ✓"),
+    RECOVERING("إعادة تهيئة المعاينة..."),
+    STALLED("توقّف تدفّق الإطارات"),
+    ERROR("خطأ في المعاينة"),
+    PAUSED("متوقفة مؤقتًا")
+}
+
 private val GlassDark = Color(0xC8080A0D)
 private val GlassElev = Color(0xD812161E)
 
@@ -73,6 +85,7 @@ fun CinemaCameraProTab(
     onExitCamera: () -> Unit
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
 
     // Runtime permissions
@@ -113,6 +126,27 @@ fun CinemaCameraProTab(
     var focusReticle by remember { mutableStateOf<Offset?>(null) }
     var activeLutAtlas by remember { mutableStateOf<Bitmap?>(null) }
 
+    // V12.1 REAL camera health & recovery state (NEVER assumes camera works just because UI rendered!)
+    var liveState by remember { mutableStateOf(CameraLiveState.STARTING) }
+    var lastFrameMs by remember { mutableStateOf(0L) }
+    var restartNonce by remember { mutableStateOf(0) }
+    var recoveryAttempts by remember { mutableStateOf(0) }
+    var isLifecyclePaused by remember { mutableStateOf(false) }
+    var sessionStartMs by remember { mutableStateOf(System.currentTimeMillis()) }
+
+    fun requestCleanRecovery(reasonAr: String, allowAutoRetry: Boolean = true) {
+        if (isLifecyclePaused) return
+        if (allowAutoRetry && recoveryAttempts < 2) {
+            recoveryAttempts++
+            liveState = CameraLiveState.RECOVERING
+            statusError = null
+            restartNonce++
+        } else {
+            liveState = CameraLiveState.ERROR
+            statusError = reasonAr
+        }
+    }
+
     // Camera hardware discovery
     val cameraCtrl = remember {
         CinemaCamera2Controller(
@@ -120,9 +154,21 @@ fun CinemaCameraProTab(
             onLiveSensorReadout = { iso, shutter ->
                 telemetry = telemetry.copy(liveIso = iso, liveShutterNs = shutter)
             },
+            onSurfaceAbandoned = {
+                scope.launch {
+                    requestCleanRecovery("تم تحرير سطح المعاينة — اضغط «إعادة تشغيل» للمحاولة مجددًا.", allowAutoRetry = true)
+                }
+            },
             onError = { msg ->
-                statusError = msg
-                isRecording = false
+                scope.launch {
+                    isRecording = false
+                    if (msg.contains("abandoned", ignoreCase = true) && recoveryAttempts < 2) {
+                        requestCleanRecovery("تعذّر بدء المعاينة المباشرة — تم تحرير السطح.", allowAutoRetry = true)
+                    } else {
+                        liveState = CameraLiveState.ERROR
+                        statusError = msg
+                    }
+                }
             }
         )
     }
@@ -145,7 +191,7 @@ fun CinemaCameraProTab(
         CinemaGlCameraRenderer(
             onCameraSurfaceReady = { camSt ->
                 val lens = activeLens
-                if (lens != null && hasCameraPerm) {
+                if (lens != null && hasCameraPerm && !isLifecyclePaused) {
                     val chosen = pickSupportedSizeForProfile(lens, activeRecProfile)
                     val chosenFps = pickSupportedFpsForProfile(lens, activeRecProfile)
                     cameraCtrl.openCamera(lens, camSt, chosen.width, chosen.height, chosenFps, manualControls)
@@ -164,8 +210,85 @@ fun CinemaCameraProTab(
                     waveformMax = ft.waveformMax,
                     waveformAvg = ft.waveformAvg
                 )
+            },
+            onFrameRendered = { _, tsMs ->
+                lastFrameMs = tsMs
+                if (liveState != CameraLiveState.LIVE) {
+                    liveState = CameraLiveState.LIVE
+                    statusError = null
+                }
+            },
+            onGlError = { msg ->
+                scope.launch {
+                    isRecording = false
+                    requestCleanRecovery(msg, allowAutoRetry = true)
+                }
             }
         )
+    }
+
+    // Strict lifecycle pause/resume handling (fixes phone call / home button / app switch abandonment!)
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    isLifecyclePaused = true
+                    if (isRecording) {
+                        val saved = cameraCtrl.stopRecording(glRenderer)
+                        isRecording = false
+                        if (saved != null) {
+                            val lens = activeLens
+                            if (lens != null) {
+                                val chosenSize = pickSupportedSizeForProfile(lens, activeRecProfile)
+                                val chosenFps = pickSupportedFpsForProfile(lens, activeRecProfile)
+                                val prof = shootingProfiles.firstOrNull { it.id == activeShootingProfileId }
+                                val meta = CameraCaptureMetadata(
+                                    filterId = activeFilter.id,
+                                    filterName = activeFilter.nameAr,
+                                    lutRef = activeFilter.lutAssetRef,
+                                    lutIntensity = lutIntensity,
+                                    lutEnabled = lutEnabled,
+                                    lutMode = lutMode,
+                                    width = chosenSize.width,
+                                    height = chosenSize.height,
+                                    fps = chosenFps,
+                                    shutterSpeedNs = if (manualControls.shutterAuto) telemetry.liveShutterNs else manualControls.shutterSpeedNs,
+                                    iso = if (manualControls.isoAuto) telemetry.liveIso.coerceAtLeast(lens.isoMin) else manualControls.iso,
+                                    wbKelvin = manualControls.kelvin,
+                                    wbTint = manualControls.wbTint,
+                                    lensLabel = lens.category.labelAr,
+                                    focalLengthMm = lens.focalLengthMm,
+                                    zoomRatio = manualControls.zoomRatio,
+                                    capturedAtMs = System.currentTimeMillis(),
+                                    shootingProfileId = activeShootingProfileId,
+                                    shootingProfileNameAr = prof?.nameAr ?: "مخصص",
+                                    imageControls = imageControls
+                                )
+                                vm.recordCameraSessionClip(saved.first, saved.second, saved.third, meta)
+                            }
+                        }
+                    }
+                    // STRICT ORDER: close Camera2 FIRST, THEN stop GL renderer so SurfaceTexture is never abandoned under Camera2!
+                    cameraCtrl.closeCamera()
+                    glRenderer.stop()
+                    telemetryMonitor.stopStandbyMicMeter()
+                    telemetryMonitor.stopSensors()
+                    liveState = CameraLiveState.PAUSED
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    isLifecyclePaused = false
+                    if (hasCameraPerm && previewSurfaceTexture != null) {
+                        recoveryAttempts = 0
+                        statusError = null
+                        liveState = CameraLiveState.STARTING
+                        restartNonce++
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     // Custom LUT importer (.cube / .3dl)
@@ -225,13 +348,56 @@ fun CinemaCameraProTab(
         )
     }
 
-    // Re-open camera whenever lens or recording profile changes
-    LaunchedEffect(activeLens?.cameraId, activeRecProfile, hasCameraPerm, previewSurfaceTexture) {
+    // Cleanly re-open Camera2 + GL whenever lens, recording profile, surface, resume, or recovery changes!
+    LaunchedEffect(activeLens?.cameraId, activeRecProfile, hasCameraPerm, previewSurfaceTexture, restartNonce, isLifecyclePaused) {
+        if (isLifecyclePaused || !hasCameraPerm || isRecording) return@LaunchedEffect
         val st = previewSurfaceTexture ?: return@LaunchedEffect
-        val lens = activeLens ?: return@LaunchedEffect
-        if (!hasCameraPerm) return@LaunchedEffect
-        if (isRecording) return@LaunchedEffect
-        glRenderer.start(st, previewSize.first, previewSize.second)
+        if (activeLens == null) return@LaunchedEffect
+        if (st.isReleased) {
+            liveState = CameraLiveState.ERROR
+            statusError = "سطح المعاينة أُغلق — يرجى إغلاق تبويب الكاميرا وفتحه مجددًا."
+            return@LaunchedEffect
+        }
+        if (liveState != CameraLiveState.RECOVERING) liveState = CameraLiveState.STARTING
+        sessionStartMs = System.currentTimeMillis()
+        lastFrameMs = 0L
+        // STRICT ORDER: close old Camera2 session BEFORE restarting GL (prevents "Surface was abandoned"!)
+        withContext(Dispatchers.IO) {
+            cameraCtrl.closeCamera()
+            glRenderer.stop()
+        }
+        delay(120L)
+        if (!isLifecyclePaused && !st.isReleased) {
+            // Re-ensure cached LUT is attached on restart
+            activeLutAtlas?.takeIf { !it.isRecycled }?.let { glRenderer.setLutAtlas(it) }
+            glRenderer.start(st, previewSize.first, previewSize.second)
+        }
+    }
+
+    // Real frame-streaming watchdog (NEVER reports "جاهز" when frames stop arriving!)
+    LaunchedEffect(hasCameraPerm, isLifecyclePaused, restartNonce) {
+        if (!hasCameraPerm || isLifecyclePaused) return@LaunchedEffect
+        var liveHealthyTicks = 0
+        while (true) {
+            delay(700L)
+            if (isLifecyclePaused) break
+            val now = System.currentTimeMillis()
+            if (liveState == CameraLiveState.LIVE) {
+                if (lastFrameMs > 0L && now - lastFrameMs > 2800L) {
+                    liveHealthyTicks = 0
+                    liveState = CameraLiveState.STALLED
+                    requestCleanRecovery("توقّف تدفّق إطارات المعاينة — اضغط «إعادة تشغيل».", allowAutoRetry = true)
+                } else {
+                    liveHealthyTicks++
+                    if (liveHealthyTicks >= 3) recoveryAttempts = 0
+                }
+            } else if (liveState == CameraLiveState.STARTING || liveState == CameraLiveState.RECOVERING) {
+                if (lastFrameMs == 0L && now - sessionStartMs > 4500L) {
+                    liveState = CameraLiveState.STALLED
+                    requestCleanRecovery("لم تصل إطارات من الكاميرا خلال 4.5 ثوانٍ — تحقق من عدم استخدام تطبيق آخر للكاميرا.", allowAutoRetry = true)
+                }
+            }
+        }
     }
 
     // Sync manual controls to Camera2
@@ -240,8 +406,8 @@ fun CinemaCameraProTab(
     }
 
     // Telemetry ticker + AI Cinematographer updates
-    LaunchedEffect(hasCameraPerm, hasAudioPerm, isRecording, cameraMode, activeShootingProfileId) {
-        if (!hasCameraPerm) return@LaunchedEffect
+    LaunchedEffect(hasCameraPerm, hasAudioPerm, isRecording, cameraMode, activeShootingProfileId, isLifecyclePaused) {
+        if (!hasCameraPerm || isLifecyclePaused) return@LaunchedEffect
         telemetryMonitor.startSensors()
         if (hasAudioPerm && !isRecording) telemetryMonitor.startStandbyMicMeter()
         try {
@@ -268,14 +434,6 @@ fun CinemaCameraProTab(
                 val prof = shootingProfiles.firstOrNull { it.id == activeShootingProfileId }
                 val sug = AiCinematographerAssistant.analyze(telemetry, discoveredLenses, activeLens, prof)
                 aiSuggestion = sug
-
-                // In AUTO_CINEMA, gently align filter only when not recording
-                if (cameraMode == CameraMode.AUTO_CINEMA && !isRecording) {
-                    val matched = filters.firstOrNull { it.id == sug.recommendedFilterId }
-                    if (matched != null && matched.id != activeFilter.id && telemetry.avgLuma in 10f..250f) {
-                        // Do not flicker rapidly: only auto-switch if scene difference is clear
-                    }
-                }
                 delay(450L)
             }
         } finally {
@@ -309,15 +467,20 @@ fun CinemaCameraProTab(
         onDispose {
             telemetryMonitor.stopStandbyMicMeter()
             telemetryMonitor.stopSensors()
-            glRenderer.stop()
+            // STRICT ORDER: close Camera2 FIRST, THEN stop GL renderer!
             cameraCtrl.stopThread()
+            glRenderer.stop()
         }
     }
 
-    // Helper: Start / Stop recording
+    // Helper: Start / Stop recording (strictly gated on LIVE preview!)
     fun toggleRecord() {
         val lens = activeLens ?: return
         if (!isRecording) {
+            if (liveState != CameraLiveState.LIVE || !cameraCtrl.isPreviewSessionActive()) {
+                statusError = "المعاينة المباشرة غير جاهزة بعد — انتظر حتى تصبح الحالة «مباشر ✓» أو اضغط «إعادة تشغيل»."
+                return
+            }
             statusError = null
             val chosenSize = pickSupportedSizeForProfile(lens, activeRecProfile)
             val chosenFps = pickSupportedFpsForProfile(lens, activeRecProfile)
@@ -459,8 +622,10 @@ fun CinemaCameraProTab(
                         }
                         override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
                             previewSurfaceTexture = null
-                            glRenderer.stop()
+                            liveState = CameraLiveState.PAUSED
+                            // STRICT ORDER: close Camera2 FIRST, THEN stop GL renderer so Surface is never abandoned!
                             cameraCtrl.closeCamera()
+                            glRenderer.stop()
                             return true
                         }
                         override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
@@ -629,14 +794,30 @@ fun CinemaCameraProTab(
                     )
                 }
 
-                // Error banner (Arabic, honest!)
+                // Error banner (Arabic, honest + manual Restart button!)
                 statusError?.let { err ->
                     Row(
                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0xE03A1215)).border(1.dp, CinemaDanger.copy(alpha = 0.6f), RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(err, fontSize = 10.sp, color = CinemaText, modifier = Modifier.weight(1f))
+                        Text(
+                            "إعادة تشغيل",
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color(0xFF101216),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(CinemaAccent)
+                                .clickable {
+                                    recoveryAttempts = 0
+                                    statusError = null
+                                    liveState = CameraLiveState.STARTING
+                                    restartNonce++
+                                }
+                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                        )
                         Icon(Icons.Rounded.Close, contentDescription = "إغلاق التنبيه", tint = CinemaDanger, modifier = Modifier.size(16.dp).clickable { statusError = null })
                     }
                 }
@@ -697,7 +878,7 @@ fun CinemaCameraProTab(
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(start = 10.dp, bottom = 196.dp),
+                    .padding(start = 10.dp, bottom = 252.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (monitoring.histogram) {
@@ -901,24 +1082,25 @@ fun CinemaCameraProTab(
                     Text(modeTag, fontSize = 9.sp, color = CinemaMuted)
                 }
 
-                // Pro Cinema Record Button
+                // Pro Cinema Record Button (STRICTLY gated on REAL live frame streaming!)
+                val canStartRec = liveState == CameraLiveState.LIVE
                 Box(
                     modifier = Modifier
                         .size(72.dp)
                         .clip(CircleShape)
-                        .border(3.dp, if (isRecording) CinemaDanger else Color.White, CircleShape)
-                        .clickable { toggleRecord() },
+                        .border(3.dp, if (isRecording) CinemaDanger else if (canStartRec) Color.White else Color.White.copy(alpha = 0.35f), CircleShape)
+                        .clickable(enabled = isRecording || canStartRec) { toggleRecord() },
                     contentAlignment = Alignment.Center
                 ) {
                     Box(
                         modifier = Modifier
                             .size(if (isRecording) 30.dp else 56.dp)
                             .clip(if (isRecording) RoundedCornerShape(8.dp) else CircleShape)
-                            .background(CinemaDanger)
+                            .background(if (isRecording || canStartRec) CinemaDanger else CinemaDanger.copy(alpha = 0.35f))
                     )
                 }
 
-                // Recording timer / Session count
+                // Recording timer / Session count + HONEST real live health status!
                 Column(
                     modifier = Modifier.weight(1f),
                     horizontalAlignment = Alignment.End
@@ -931,7 +1113,14 @@ fun CinemaCameraProTab(
                         fontWeight = FontWeight.ExtraBold,
                         color = if (isRecording) CinemaDanger else CinemaText
                     )
-                    Text(if (isRecording) "جارٍ التسجيل..." else "جاهز", fontSize = 9.sp, color = CinemaMuted)
+                    val (statusText, statusColor) = when {
+                        isRecording -> "جارٍ التسجيل..." to CinemaDanger
+                        liveState == CameraLiveState.LIVE -> "مباشر ✓" to CinemaSuccess
+                        liveState == CameraLiveState.STARTING || liveState == CameraLiveState.RECOVERING -> liveState.labelAr to CinemaWarning
+                        liveState == CameraLiveState.STALLED || liveState == CameraLiveState.ERROR -> liveState.labelAr to CinemaDanger
+                        else -> liveState.labelAr to CinemaMuted
+                    }
+                    Text(statusText, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = statusColor)
                 }
             }
         }

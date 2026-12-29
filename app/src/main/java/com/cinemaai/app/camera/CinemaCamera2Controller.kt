@@ -26,6 +26,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.pow
@@ -34,13 +35,18 @@ import kotlin.math.pow
  * Hardware Android Camera2 Controller for CINEMA CAMERA PRO.
  * Queries REAL CameraCharacteristics so unsupported options (120fps, 4K, manual focus, telephoto, ISO)
  * are NEVER presented as fake working toggles.
+ * Uses a generation token (sessionGen) + strict isValid surface checks so stale callbacks
+ * after tab switches, lens flips, or app pause/resume can NEVER cause "Surface was abandoned".
  */
 class CinemaCamera2Controller(
     private val context: Context,
     private val onLiveSensorReadout: (iso: Int, shutterNs: Long) -> Unit,
+    private val onSurfaceAbandoned: () -> Unit = {},
     private val onError: (String) -> Unit
 ) {
     private val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+    private val cameraLock = Any()
+    private val sessionGen = AtomicLong(0L)
     private var bgThread: HandlerThread? = null
     private var bgHandler: Handler? = null
 
@@ -67,6 +73,10 @@ class CinemaCamera2Controller(
     private var activeLutMode: CameraLutMode = CameraLutMode.ORIGINAL_PLUS_METADATA
     @Volatile var isRecording: Boolean = false
         private set
+
+    fun isPreviewSessionActive(): Boolean = synchronized(cameraLock) {
+        cameraDevice != null && captureSession != null && previewSurface?.isValid == true
+    }
 
     fun startThread() {
         if (bgThread != null) return
@@ -177,7 +187,7 @@ class CinemaCamera2Controller(
             ?.sortedByDescending { it.width * it.height }
             ?.distinctBy { "${it.width}x${it.height}" }
             ?.map { CameraSizeOption(it.width, it.height) }
-            ?.take(8)
+            ?.take(24)
             ?: listOf(CameraSizeOption(1920, 1080), CameraSizeOption(1280, 720))
 
         val fpsRanges = ch.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: emptyArray()
@@ -269,7 +279,11 @@ class CinemaCamera2Controller(
         controls: CameraManualControls
     ) {
         startThread()
-        closeCamera()
+        val gen = closeCameraInternal()
+        if (surfaceTexture.isReleased) {
+            onSurfaceAbandoned()
+            return
+        }
         activeLens = lens
         activeWidth = width
         activeHeight = height
@@ -284,45 +298,99 @@ class CinemaCamera2Controller(
             val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             val prevSizes = map?.getOutputSizes(SurfaceTexture::class.java) ?: emptyArray()
             val chosenPrev = pickBestSize(prevSizes, minOf(width, 1920), minOf(height, 1080))
+            if (surfaceTexture.isReleased) {
+                onSurfaceAbandoned()
+                return
+            }
             surfaceTexture.setDefaultBufferSize(chosenPrev.width, chosenPrev.height)
-            previewSurface = Surface(surfaceTexture)
+            val newSurface = Surface(surfaceTexture)
+            if (!newSurface.isValid) {
+                newSurface.release()
+                onSurfaceAbandoned()
+                return
+            }
+            synchronized(cameraLock) {
+                if (gen != sessionGen.get()) {
+                    newSurface.release()
+                    return
+                }
+                previewSurface = newSurface
+            }
 
             cameraManager.openCamera(lens.cameraId, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
-                    cameraDevice = camera
-                    startPreviewSession()
+                    synchronized(cameraLock) {
+                        if (gen != sessionGen.get()) {
+                            try { camera.close() } catch (_: Exception) {}
+                            return
+                        }
+                        cameraDevice = camera
+                    }
+                    startPreviewSession(expectedGen = gen)
                 }
 
                 override fun onDisconnected(camera: CameraDevice) {
-                    camera.close()
-                    cameraDevice = null
+                    synchronized(cameraLock) {
+                        if (gen != sessionGen.get()) {
+                            try { camera.close() } catch (_: Exception) {}
+                            return
+                        }
+                        try { camera.close() } catch (_: Exception) {}
+                        cameraDevice = null
+                    }
+                    onError("تم فصل الكاميرا — قد تكون قيد الاستخدام في تطبيق آخر أو مكالمة.")
                 }
 
                 override fun onError(camera: CameraDevice, error: Int) {
-                    camera.close()
-                    cameraDevice = null
+                    synchronized(cameraLock) {
+                        try { camera.close() } catch (_: Exception) {}
+                        if (gen != sessionGen.get()) return
+                        cameraDevice = null
+                    }
                     onError("تعذّر فتح الكاميرا (رمز الخطأ: $error).")
                 }
             }, bgHandler)
         } catch (e: Exception) {
             Log.e(TAG, "openCamera failed", e)
-            onError("تعذّر تشغيل الكاميرا: ${e.message ?: "تحقق من الصلاحيات"}")
+            val msg = e.message.orEmpty()
+            if (msg.contains("abandoned", ignoreCase = true) || msg.contains("released", ignoreCase = true)) {
+                onSurfaceAbandoned()
+            } else {
+                onError("تعذّر تشغيل الكاميرا: ${msg.ifBlank { "تحقق من الصلاحيات" }}")
+            }
         }
     }
 
     private fun startPreviewSession(
         extraSurface: Surface? = null,
         isRecordingTemplate: Boolean = false,
+        expectedGen: Long = sessionGen.get(),
         onSessionReady: (() -> Unit)? = null
     ) {
-        val cam = cameraDevice ?: return
-        val pSurf = previewSurface ?: return
+        val (cam, pSurf, pSt) = synchronized(cameraLock) {
+            if (expectedGen != sessionGen.get()) return
+            Triple(cameraDevice, previewSurface, previewSurfaceTexture)
+        }
+        if (cam == null || pSurf == null) return
+        if (!pSurf.isValid || pSt?.isReleased == true) {
+            onSurfaceAbandoned()
+            return
+        }
         val targets = mutableListOf(pSurf)
-        if (extraSurface != null) targets.add(extraSurface)
+        if (extraSurface != null) {
+            if (!extraSurface.isValid) {
+                onError("سطح التسجيل غير صالح.")
+                return
+            }
+            targets.add(extraSurface)
+        }
 
         try {
-            captureSession?.close()
-            captureSession = null
+            synchronized(cameraLock) {
+                if (expectedGen != sessionGen.get()) return
+                try { captureSession?.close() } catch (_: Exception) {}
+                captureSession = null
+            }
             val template = if (isRecordingTemplate) CameraDevice.TEMPLATE_RECORD else CameraDevice.TEMPLATE_PREVIEW
             val builder = cam.createCaptureRequest(template).apply {
                 addTarget(pSurf)
@@ -334,23 +402,42 @@ class CinemaCamera2Controller(
             @Suppress("DEPRECATION")
             cam.createCaptureSession(targets, object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(session: CameraCaptureSession) {
-                    captureSession = session
+                    synchronized(cameraLock) {
+                        if (expectedGen != sessionGen.get()) {
+                            try { session.close() } catch (_: Exception) {}
+                            return
+                        }
+                        captureSession = session
+                    }
                     try {
                         session.setRepeatingRequest(builder.build(), captureCallback, bgHandler)
                         onSessionReady?.invoke()
                     } catch (e: Exception) {
                         Log.e(TAG, "setRepeatingRequest failed", e)
-                        if (onSessionReady != null) onError("تعذّر بدء جلسة التسجيل: ${e.message ?: ""}")
+                        val m = e.message.orEmpty()
+                        if (m.contains("abandoned", ignoreCase = true)) {
+                            onSurfaceAbandoned()
+                        } else if (onSessionReady != null) {
+                            onError("تعذّر بدء جلسة التسجيل: $m")
+                        } else {
+                            onError("تعذّر استمرار المعاينة: $m")
+                        }
                     }
                 }
 
                 override fun onConfigureFailed(session: CameraCaptureSession) {
+                    if (expectedGen != sessionGen.get()) return
                     onError("تعذّر تهيئة جلسة التصوير بهذه الدقة أو معدل الإطارات.")
                 }
             }, bgHandler)
         } catch (e: Exception) {
             Log.e(TAG, "startPreviewSession failed", e)
-            onError("تعذّر بدء المعاينة المباشرة: ${e.message ?: ""}")
+            val m = e.message.orEmpty()
+            if (m.contains("abandoned", ignoreCase = true) || m.contains("Surface", ignoreCase = true)) {
+                onSurfaceAbandoned()
+            } else {
+                onError("تعذّر بدء المعاينة المباشرة: $m")
+            }
         }
     }
 
@@ -687,6 +774,11 @@ class CinemaCamera2Controller(
     }
 
     fun closeCamera() {
+        closeCameraInternal()
+    }
+
+    private fun closeCameraInternal(): Long = synchronized(cameraLock) {
+        val nextGen = sessionGen.incrementAndGet()
         try {
             if (isRecording) {
                 try { mediaRecorder?.stop() } catch (_: Exception) {}
@@ -696,11 +788,16 @@ class CinemaCamera2Controller(
             try { mediaRecorder?.release() } catch (_: Exception) {}
             mediaRecorder = null
             glRecorder = null
-            captureSession?.close(); captureSession = null
-            cameraDevice?.close(); cameraDevice = null
-            previewSurface?.release(); previewSurface = null
+            try { captureSession?.close() } catch (_: Exception) {}
+            captureSession = null
+            try { cameraDevice?.close() } catch (_: Exception) {}
+            cameraDevice = null
+            try { previewSurface?.release() } catch (_: Exception) {}
+            previewSurface = null
+            previewSurfaceTexture = null
             previewRequestBuilder = null
         } catch (_: Exception) {}
+        nextGen
     }
 
     private fun pickBestSize(sizes: Array<Size>, maxW: Int, maxH: Int): Size {

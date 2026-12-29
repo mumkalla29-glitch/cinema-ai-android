@@ -25,7 +25,9 @@ import kotlin.math.sqrt
  */
 class CinemaGlCameraRenderer(
     private val onCameraSurfaceReady: (SurfaceTexture) -> Unit,
-    private val onLiveFrameTelemetry: (FrameTelemetry) -> Unit
+    private val onLiveFrameTelemetry: (FrameTelemetry) -> Unit,
+    private val onFrameRendered: (count: Long, timestampMs: Long) -> Unit = { _, _ -> },
+    private val onGlError: (String) -> Unit = {}
 ) {
     data class FrameTelemetry(
         val avgLuma: Float,
@@ -56,6 +58,10 @@ class CinemaGlCameraRenderer(
     @Volatile var state: RenderState = RenderState()
     @Volatile private var pendingLutBitmap: Bitmap? = null
     @Volatile private var lutDirty = false
+    @Volatile var framesRenderedCount: Long = 0L
+        private set
+    @Volatile var lastFrameRenderedMs: Long = 0L
+        private set
 
     private var glThread: HandlerThread? = null
     private var glHandler: Handler? = null
@@ -88,7 +94,7 @@ class CinemaGlCameraRenderer(
     private val sampleH = 36
     private val readBuf = ByteBuffer.allocateDirect(sampleW * sampleH * 4).order(ByteOrder.nativeOrder())
 
-    private var initialized = false
+    @Volatile private var initialized = false
 
     fun setLutAtlas(bitmap: Bitmap?) {
         pendingLutBitmap = bitmap
@@ -97,6 +103,13 @@ class CinemaGlCameraRenderer(
 
     fun start(previewSurfaceTexture: SurfaceTexture, width: Int, height: Int) {
         stop()
+        if (previewSurfaceTexture.isReleased) {
+            onGlError("سطح المعاينة غير متاح أو تم تحريره.")
+            return
+        }
+        framesRenderedCount = 0L
+        lastFrameRenderedMs = 0L
+        prevLumaSmall = null
         previewWidth = width.coerceAtLeast(2)
         previewHeight = height.coerceAtLeast(2)
         val ht = HandlerThread("CinemaGlThread").apply { start() }
@@ -105,15 +118,29 @@ class CinemaGlCameraRenderer(
         glHandler = h
         h.post {
             try {
+                if (previewSurfaceTexture.isReleased) {
+                    onGlError("تم إغلاق سطح المعاينة قبل اكتمال التهيئة.")
+                    return@post
+                }
                 initEgl(previewSurfaceTexture)
                 initGlResources()
+                // V12.1 FIX: Always re-upload the cached .cube 3D LUT onto the brand-new GL context!
+                if (pendingLutBitmap != null && pendingLutBitmap?.isRecycled == false) {
+                    lutDirty = true
+                }
                 initialized = true
-                cameraSurfaceTexture?.setOnFrameAvailableListener({ st ->
-                    glHandler?.post { onFrame(st) }
-                }, glHandler)
-                cameraSurfaceTexture?.let { onCameraSurfaceReady(it) }
+                val camSt = cameraSurfaceTexture
+                if (camSt != null && !camSt.isReleased) {
+                    camSt.setOnFrameAvailableListener({ st ->
+                        glHandler?.post { onFrame(st) }
+                    }, glHandler)
+                    onCameraSurfaceReady(camSt)
+                } else {
+                    onGlError("تعذّر إنشاء نسيج الكاميرا الرسومي.")
+                }
             } catch (e: Exception) {
                 Log.e(TAG, "GL renderer init failed", e)
+                onGlError("تعذّرت تهيئة المعاينة الرسومية: ${e.message ?: "خطأ OpenGL"}")
             }
         }
     }
@@ -126,7 +153,7 @@ class CinemaGlCameraRenderer(
     fun attachRecordingSurface(surface: Surface?, width: Int, height: Int) {
         glHandler?.post {
             detachRecordingSurfaceInternal()
-            if (surface != null && eglDisplay != EGL14.EGL_NO_DISPLAY && eglConfig != null) {
+            if (surface != null && surface.isValid && eglDisplay != EGL14.EGL_NO_DISPLAY && eglConfig != null) {
                 try {
                     val attrs = intArrayOf(EGL14.EGL_NONE)
                     recordEglSurface = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig, surface, attrs, 0)
@@ -157,6 +184,7 @@ class CinemaGlCameraRenderer(
     }
 
     fun stop() {
+        initialized = false
         val h = glHandler
         val t = glThread
         glHandler = null
@@ -177,8 +205,11 @@ class CinemaGlCameraRenderer(
 
     private fun initEgl(previewSurfaceTexture: SurfaceTexture) {
         eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+        if (eglDisplay == EGL14.EGL_NO_DISPLAY) throw RuntimeException("EGL display unavailable")
         val version = IntArray(2)
-        EGL14.eglInitialize(eglDisplay, version, 0, version, 1)
+        if (!EGL14.eglInitialize(eglDisplay, version, 0, version, 1)) {
+            throw RuntimeException("eglInitialize failed")
+        }
 
         val configAttribs = intArrayOf(
             EGL14.EGL_RED_SIZE, 8,
@@ -191,15 +222,21 @@ class CinemaGlCameraRenderer(
         )
         val configs = arrayOfNulls<EGLConfig>(1)
         val numConfigs = IntArray(1)
-        EGL14.eglChooseConfig(eglDisplay, configAttribs, 0, configs, 0, 1, numConfigs, 0)
+        if (!EGL14.eglChooseConfig(eglDisplay, configAttribs, 0, configs, 0, 1, numConfigs, 0)) {
+            throw RuntimeException("eglChooseConfig failed")
+        }
         eglConfig = configs[0] ?: throw RuntimeException("No EGLConfig found")
 
         val ctxAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
         eglContext = EGL14.eglCreateContext(eglDisplay, eglConfig, EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
+        if (eglContext == EGL14.EGL_NO_CONTEXT) throw RuntimeException("eglCreateContext failed")
 
         val surfAttribs = intArrayOf(EGL14.EGL_NONE)
         previewEglSurface = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig, previewSurfaceTexture, surfAttribs, 0)
-        EGL14.eglMakeCurrent(eglDisplay, previewEglSurface, previewEglSurface, eglContext)
+        if (previewEglSurface == EGL14.EGL_NO_SURFACE) throw RuntimeException("eglCreateWindowSurface failed")
+        if (!EGL14.eglMakeCurrent(eglDisplay, previewEglSurface, previewEglSurface, eglContext)) {
+            throw RuntimeException("eglMakeCurrent failed")
+        }
     }
 
     private fun initGlResources() {
@@ -257,9 +294,12 @@ class CinemaGlCameraRenderer(
     }
 
     private fun onFrame(st: SurfaceTexture) {
-        if (!initialized || previewEglSurface == EGL14.EGL_NO_SURFACE) return
+        if (!initialized || previewEglSurface == EGL14.EGL_NO_SURFACE || st.isReleased) return
         try {
-            EGL14.eglMakeCurrent(eglDisplay, previewEglSurface, previewEglSurface, eglContext)
+            if (!EGL14.eglMakeCurrent(eglDisplay, previewEglSurface, previewEglSurface, eglContext)) {
+                onGlError("فقد الاتصال بسطح المعاينة الرسومي.")
+                return
+            }
             st.updateTexImage()
             st.getTransformMatrix(stMatrix)
             uploadLutIfDirty()
@@ -276,7 +316,11 @@ class CinemaGlCameraRenderer(
                 computeRealTelemetry()
             }
 
-            EGL14.eglSwapBuffers(eglDisplay, previewEglSurface)
+            if (EGL14.eglSwapBuffers(eglDisplay, previewEglSurface)) {
+                framesRenderedCount++
+                lastFrameRenderedMs = now
+                onFrameRendered(framesRenderedCount, now)
+            }
 
             // 2. If recording WITH LUT, draw CLEAN graded frame (ZERO overlays!) to MediaCodec surface
             if (recordEglSurface != EGL14.EGL_NO_SURFACE) {
