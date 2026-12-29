@@ -51,25 +51,45 @@ fun ColorAndAudioStudioTab(
     val context = LocalContext.current
     var musicQuery by remember { mutableStateOf("") }
     var onlineSource by remember { mutableStateOf("jamendo") }
+    var selectedCategory by remember { mutableStateOf(MusicCategory.ALL) }
     var compareBeforeAfter by remember { mutableStateOf(false) }
 
     // Audio preview player (listen BEFORE choosing!)
     var previewingId by remember { mutableStateOf<String?>(null) }
     val audioPlayer = remember { ExoPlayer.Builder(context).build() }
-    DisposableEffect(Unit) {
-        onDispose { audioPlayer.release() }
+    DisposableEffect(audioPlayer) {
+        val listener = object : androidx.media3.common.Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == androidx.media3.common.Player.STATE_ENDED) {
+                    previewingId = null
+                }
+            }
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                previewingId = null
+            }
+        }
+        audioPlayer.addListener(listener)
+        onDispose {
+            audioPlayer.removeListener(listener)
+            audioPlayer.release()
+        }
     }
 
     fun toggleAudioPreview(id: String, uri: Uri?) {
         if (uri == null) return
-        if (previewingId == id) {
-            audioPlayer.stop()
+        try {
+            if (previewingId == id) {
+                audioPlayer.stop()
+                previewingId = null
+            } else {
+                audioPlayer.stop()
+                audioPlayer.setMediaItem(MediaItem.fromUri(uri))
+                audioPlayer.prepare()
+                audioPlayer.play()
+                previewingId = id
+            }
+        } catch (_: Exception) {
             previewingId = null
-        } else {
-            audioPlayer.setMediaItem(MediaItem.fromUri(uri))
-            audioPlayer.prepare()
-            audioPlayer.play()
-            previewingId = id
         }
     }
 
@@ -213,30 +233,56 @@ fun ColorAndAudioStudioTab(
             }
         }
 
-        // Section 9 & 10: AI Music Director + Offline Library + Audio Preview + Beat Sync Info
+        // Section 9 & 10: V12.2 Categorized Built-in Licensed Music Library (19 tracks in 6 sections!)
         item {
+            val allBuiltIn = BuiltinMusicTrack.entries.filter { it != BuiltinMusicTrack.CUSTOM }
+            val filteredTracks = when (selectedCategory) {
+                MusicCategory.ALL -> allBuiltIn
+                MusicCategory.FAVORITES -> allBuiltIn.filter { it.id in favorites }
+                else -> allBuiltIn.filter { it.category == selectedCategory || it == BuiltinMusicTrack.NONE }
+            }
             PanelCard(
-                title = "محرك الموسيقى والمزامنة (Beat Sync)",
+                title = "مكتبة الموسيقى الداخلية الجاهزة (19 مقطعًا مرخّصًا)",
                 subtitle = musicAnalysis?.let {
-                    "الإيقاع المكتشف: ${it.bpm} BPM • ${it.beatTimestampsMs.size} نبضة • ${if (it.analyzedRealPcm) "تحليل PCM حقيقي" else "شبكة إيقاعية"}"
-                } ?: "استمع قبل الاختيار أو استورد موسيقى من هاتفك",
-                action = {
-                    OutlinedButton(onClick = onPickMusic, shape = RoundedCornerShape(10.dp), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
-                        Text("من جهازي", fontSize = 11.sp, color = CinemaAccentBright)
-                    }
-                }
+                    "الإيقاع المكتشف: ${it.bpm} نبضة/د • ${it.beatTimestampsMs.size} نبضة • ${if (it.analyzedRealPcm) "تحليل صوتي حقيقي" else "شبكة إيقاعية"}"
+                } ?: "أقسام: زواجات، طبيعة، سفر، حماسي، هادئ، وموسيقى تركية — تعمل بدون إنترنت"
             ) {
                 musicAnalysis?.let { ma ->
                     val dur = ma.durationMs.coerceAtLeast(1000L).toFloat()
                     WaveformBeatCanvas(
                         peaks = ma.waveformPeaks,
                         beatRatios = ma.downbeatTimestampsMs.map { it / dur },
-                        modifier = Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(10.dp)).background(CinemaSurfaceDeep).padding(horizontal = 6.dp, vertical = 4.dp)
+                        modifier = Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(10.dp)).background(CinemaSurfaceDeep).padding(horizontal = 6.dp, vertical = 4.dp)
+                    )
+                }
+
+                // 6 Categories + All + Favorites
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(MusicCategory.entries.size) { ci ->
+                        val cat = MusicCategory.entries[ci]
+                        val count = when (cat) {
+                            MusicCategory.ALL -> allBuiltIn.count { it != BuiltinMusicTrack.NONE }
+                            MusicCategory.FAVORITES -> allBuiltIn.count { it.id in favorites }
+                            else -> allBuiltIn.count { it.category == cat }
+                        }
+                        FilterChip(
+                            selected = selectedCategory == cat,
+                            onClick = { selectedCategory = cat },
+                            label = { Text("${cat.labelAr} ($count)", fontSize = 11.sp, fontWeight = if (selectedCategory == cat) FontWeight.Bold else FontWeight.Normal) }
+                        )
+                    }
+                }
+
+                if (filteredTracks.isEmpty()) {
+                    Text(
+                        if (selectedCategory == MusicCategory.FAVORITES) "لا توجد مقاطع في المفضلة بعد — اضغط أيقونة القلب بجانب أي مقطع لحفظه." else "لا توجد مقاطع في هذا القسم.",
+                        fontSize = 11.sp,
+                        color = CinemaMuted
                     )
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    BuiltinMusicTrack.entries.filter { it != BuiltinMusicTrack.CUSTOM }.forEach { track ->
+                    filteredTracks.forEach { track ->
                         val selected = settings.musicTrack == track
                         val isFav = track.id in favorites
                         val isPlaying = previewingId == track.id
@@ -254,18 +300,41 @@ fun ColorAndAudioStudioTab(
                             if (track.rawResName.isNotBlank()) {
                                 val resId = context.resources.getIdentifier(track.rawResName, "raw", context.packageName)
                                 IconButton(
-                                    onClick = { if (resId != 0) toggleAudioPreview(track.id, Uri.parse("android.resource://${context.packageName}/$resId")) },
-                                    modifier = Modifier.size(30.dp)
+                                    onClick = {
+                                        if (resId != 0) toggleAudioPreview(track.id, Uri.parse("android.resource://${context.packageName}/$resId"))
+                                    },
+                                    modifier = Modifier.size(34.dp).clip(androidx.compose.foundation.shape.CircleShape).background(if (isPlaying) CinemaAccent else CinemaSurfaceDeep)
                                 ) {
                                     Icon(
                                         if (isPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
-                                        contentDescription = "معاينة", tint = CinemaAccentBright, modifier = Modifier.size(20.dp)
+                                        contentDescription = "معاينة",
+                                        tint = if (isPlaying) Color(0xFF101216) else CinemaAccentBright,
+                                        modifier = Modifier.size(20.dp)
                                     )
                                 }
                             }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(track.labelAr, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = CinemaText)
-                                Text("${track.moodAr}${if (track.bpmHint > 0) " • ~${track.bpmHint} BPM" else ""} • ${track.licenseInfoAr}", fontSize = 9.sp, color = CinemaMuted)
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(track.labelAr, modifier = Modifier.weight(1f, fill = false), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (selected) CinemaAccentBright else CinemaText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (track != BuiltinMusicTrack.NONE) {
+                                        Box(modifier = Modifier.clip(RoundedCornerShape(5.dp)).background(CinemaSurfaceDeep).padding(horizontal = 5.dp, vertical = 1.dp)) {
+                                            Text(track.category.labelAr, fontSize = 8.sp, color = CinemaAccentBright)
+                                        }
+                                    }
+                                }
+                                Text(
+                                    buildString {
+                                        append(track.moodAr)
+                                        if (track.bpmHint > 0) append(" • ~${track.bpmHint} BPM")
+                                        if (track.durationHintSec > 0) append(" • ${track.durationHintSec} ث")
+                                    },
+                                    fontSize = 9.sp,
+                                    color = CinemaMuted
+                                )
+                                Text(track.licenseInfoAr, fontSize = 8.sp, color = CinemaSuccess.copy(alpha = 0.85f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (selected) {
+                                Text("مُختار ✓", fontSize = 9.sp, fontWeight = FontWeight.ExtraBold, color = CinemaAccentBright)
                             }
                             IconButton(onClick = { vm.toggleFavoriteTrack(track.id) }, modifier = Modifier.size(28.dp)) {
                                 Icon(
@@ -276,19 +345,78 @@ fun ColorAndAudioStudioTab(
                         }
                     }
                 }
+            }
+        }
 
-                // Online Licensed Search (Jamendo / Freesound)
-                Spacer(Modifier.height(4.dp))
+        // V12.2: SEPARATE dedicated card that genuinely opens the Android Phone Files Picker!
+        item {
+            val isPhoneMusicSelected = settings.musicTrack == BuiltinMusicTrack.CUSTOM && !settings.musicUriString.isNullOrBlank()
+            PanelCard(
+                title = "اختيار ملف صوت من ملفات الهاتف",
+                subtitle = "يفتح متصفح ملفات الهاتف فعليًا (MP3 / M4A / WAV / AAC / OGG) ويحفظ نسخة آمنة داخل المشروع مع مزامنة الإيقاع"
+            ) {
+                Button(
+                    onClick = onPickMusic,
+                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = CinemaAccent, contentColor = Color(0xFF101216))
+                ) {
+                    Icon(Icons.Rounded.AudioFile, contentDescription = null, modifier = Modifier.size(19.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("فتح ملفات الهاتف لاختيار ملف صوت", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                }
+
+                if (isPhoneMusicSelected) {
+                    val customUri = remember(settings.musicUriString) { runCatching { Uri.parse(settings.musicUriString) }.getOrNull() }
+                    val isPlayingCustom = previewingId == "phone_custom"
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(CinemaAccentDim)
+                            .border(1.dp, CinemaAccent, RoundedCornerShape(11.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        IconButton(
+                            onClick = { toggleAudioPreview("phone_custom", customUri) },
+                            modifier = Modifier.size(34.dp).clip(androidx.compose.foundation.shape.CircleShape).background(if (isPlayingCustom) CinemaAccent else CinemaSurfaceDeep)
+                        ) {
+                            Icon(
+                                if (isPlayingCustom) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                                contentDescription = "معاينة الملف المستورد",
+                                tint = if (isPlayingCustom) Color(0xFF101216) else CinemaAccentBright,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(settings.musicTitle ?: "ملف صوت من الهاتف", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = CinemaAccentBright, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(settings.musicLicenseAr, fontSize = 9.sp, color = CinemaSuccess)
+                        }
+                        TextButton(onClick = {
+                            if (previewingId == "phone_custom") {
+                                audioPlayer.stop()
+                                previewingId = null
+                            }
+                            vm.selectBuiltinMusic(BuiltinMusicTrack.EPIC_HORIZON)
+                        }) {
+                            Text("إزالة", fontSize = 10.sp, color = CinemaDanger)
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = CinemaBorder)
                 Text("بحث في مكتبات مرخّصة أونلاين (يتطلب مفتاح API مجاني)", fontSize = 11.sp, color = CinemaMuted)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    FilterChip(selected = onlineSource == "jamendo", onClick = { onlineSource = "jamendo" }, label = { Text("Jamendo", fontSize = 10.sp) })
-                    FilterChip(selected = onlineSource == "freesound", onClick = { onlineSource = "freesound" }, label = { Text("Freesound SFX", fontSize = 10.sp) })
+                    FilterChip(selected = onlineSource == "jamendo", onClick = { onlineSource = "jamendo" }, label = { Text("موسيقى مرخّصة (Jamendo)", fontSize = 10.sp) })
+                    FilterChip(selected = onlineSource == "freesound", onClick = { onlineSource = "freesound" }, label = { Text("مؤثرات (Freesound)", fontSize = 10.sp) })
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         value = musicQuery,
                         onValueChange = { musicQuery = it },
-                        placeholder = { Text("سينمائي، أعراس، طبيعة، حماس...", fontSize = 11.sp) },
+                        placeholder = { Text("سينمائي، أعراس، طبيعة، تركي...", fontSize = 11.sp) },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(10.dp)

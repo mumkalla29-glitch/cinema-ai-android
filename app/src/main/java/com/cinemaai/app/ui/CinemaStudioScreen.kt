@@ -95,8 +95,30 @@ fun CinemaStudioScreen(vm: MainViewModel) {
     val pickReferenceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) vm.analyzeReferenceVideo(uri)
     }
-    val pickMusicLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    val pickMusicFallbackLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) vm.selectMusicUri(uri)
+    }
+    val pickMusicLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            vm.selectMusicUri(uri)
+        }
+    }
+    val launchPhoneAudioPicker: () -> Unit = {
+        try {
+            pickMusicLauncher.launch(arrayOf("audio/*"))
+        } catch (_: android.content.ActivityNotFoundException) {
+            try {
+                pickMusicFallbackLauncher.launch("audio/*")
+            } catch (_: Exception) {
+                Toast.makeText(context, "تعذّر فتح متصفح الملفات على هذا الهاتف.", Toast.LENGTH_LONG).show()
+            }
+        }
     }
     val pickCubeLutLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) vm.importCubeLut(uri)
@@ -286,7 +308,7 @@ fun CinemaStudioScreen(vm: MainViewModel) {
                     onlineResults = onlineResults,
                     isSearchingMusic = isSearchingMusic,
                     favorites = favorites,
-                    onPickMusic = { pickMusicLauncher.launch("audio/*") },
+                    onPickMusic = launchPhoneAudioPicker,
                     onPickCubeLut = { pickCubeLutLauncher.launch("*/*") }
                 )
                 StudioTab.TIMELINE -> TimelineStudioTab(

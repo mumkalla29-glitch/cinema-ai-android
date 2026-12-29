@@ -455,29 +455,89 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setVersionPreset(preset: ExportVersionPreset) { updateSettings(_settings.value.copy(versionPreset = preset)); rebuildPlanIfAnalyzed() }
     fun updateTitleOverlay(config: TitleOverlayConfig) { updateSettings(_settings.value.copy(titleOverlay = config)); rebuildPlanIfAnalyzed() }
 
-    // ---- Music Library & Beat Sync ----
+    // ---- Music Library & Real Persistent Phone Audio File Picker ----
     fun selectMusicUri(uri: Uri) {
         viewModelScope.launch {
-            val (name, _, analyzed) = withContext(Dispatchers.IO) {
-                val (n, dur) = inspector.inspectAudioDuration(uri)
-                val ma = musicAnalyzer.analyzeTrack(uri, uri.toString(), 100)
-                Triple(n, dur, ma)
-            }
-            _musicAnalysis.value = analyzed
-            updateSettings(
-                _settings.value.copy(
-                    musicTrack = BuiltinMusicTrack.CUSTOM,
-                    musicUriString = uri.toString(),
-                    musicTitle = name,
-                    musicLicenseAr = "ملف مستورد من جهاز المستخدم",
-                    musicExplicitlyPinned = true
+            try {
+                val (name, durMs, stableUri, analyzed) = withContext(Dispatchers.IO) {
+                    val app = getApplication<Application>()
+                    val cr = app.contentResolver
+                    val displayName = cr.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) c.getString(0) else null
+                    }?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "ملف_صوت.mp3"
+
+                    val ext = displayName.substringAfterLast('.', "").lowercase()
+                        .takeIf { it in setOf("mp3", "m4a", "aac", "wav", "ogg", "flac", "opus", "amr", "3gp") } ?: "m4a"
+                    val dir = java.io.File(app.filesDir, "imported_music").apply { mkdirs() }
+                    val safeFile = java.io.File(dir, "phone_music_${System.currentTimeMillis()}.$ext")
+                    cr.openInputStream(uri)?.use { inp ->
+                        java.io.FileOutputStream(safeFile).use { out ->
+                            val buf = ByteArray(16 * 1024)
+                            var total = 0L
+                            while (true) {
+                                val r = inp.read(buf)
+                                if (r <= 0) break
+                                total += r
+                                if (total > 80L * 1024L * 1024L) {
+                                    throw IllegalArgumentException("حجم الملف الصوتي كبير جدًا (الحد الأقصى 80 ميجابايت).")
+                                }
+                                out.write(buf, 0, r)
+                            }
+                        }
+                    } ?: throw IllegalStateException("تعذّرت قراءة ملف الصوت المختار من الهاتف.")
+
+                    if (safeFile.length() < 1024L) {
+                        safeFile.delete()
+                        throw IllegalArgumentException("الملف المختار فارغ أو تالف.")
+                    }
+
+                    // Validate real decodable audio duration with MediaMetadataRetriever
+                    val mmr = android.media.MediaMetadataRetriever()
+                    val realDurMs = try {
+                        mmr.setDataSource(safeFile.absolutePath)
+                        val hasAudio = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)
+                        if (hasAudio == "no") {
+                            safeFile.delete()
+                            throw IllegalArgumentException("الملف المختار لا يحتوي على مسار صوتي.")
+                        }
+                        mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                    } catch (e: IllegalArgumentException) {
+                        throw e
+                    } catch (_: Exception) {
+                        inspector.inspectAudioDuration(Uri.fromFile(safeFile)).second
+                    } finally {
+                        try { mmr.release() } catch (_: Exception) {}
+                    }
+
+                    if (realDurMs < 500L) {
+                        safeFile.delete()
+                        throw IllegalArgumentException("الملف الصوتي قصير جدًا أو بصيغة غير مدعومة.")
+                    }
+
+                    val localUri = Uri.fromFile(safeFile)
+                    val ma = musicAnalyzer.analyzeTrack(localUri, localUri.toString(), 100)
+                    QuadResult(displayName, realDurMs, localUri, ma)
+                }
+
+                _musicAnalysis.value = analyzed
+                updateSettings(
+                    _settings.value.copy(
+                        musicTrack = BuiltinMusicTrack.CUSTOM,
+                        musicUriString = stableUri.toString(),
+                        musicTitle = name,
+                        musicLicenseAr = "ملف صوتي من الهاتف (${durMs / 1000} ث)",
+                        musicExplicitlyPinned = true
+                    )
                 )
-            )
-            // V11.0 FIX: Rebuild the entire AI Director timeline immediately to match the chosen phone song!
-            rebuildPlanIfAnalyzed()
-            _toastMessage.value = "تم تحليل «$name» (${analyzed.bpm} BPM • الذروة ${analyzed.dropTimestampMs / 1000}ث) وإعادة تخطيط المونتاج لتزامنها!"
+                rebuildPlanIfAnalyzed()
+                _toastMessage.value = "تم استيراد «$name» (${durMs / 1000} ث • ${analyzed.bpm} BPM) وحفظه محليًا!"
+            } catch (e: Exception) {
+                _toastMessage.value = e.message ?: "تعذّر استيراد ملف الصوت من الهاتف."
+            }
         }
     }
+
+    private data class QuadResult<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 
     fun selectOnlineMusic(item: OnlineMusicItem) {
         updateSettings(

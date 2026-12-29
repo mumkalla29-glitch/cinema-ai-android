@@ -257,7 +257,21 @@ enum class CinematicStyle(
 }
 
 /**
- * Section 9: Rich Built-in Offline Library + Online Licensed API Support
+ * V12.2: 6 Organized Music Library Categories (all tracks 100% original & commercially licensed offline!)
+ */
+enum class MusicCategory(val id: String, val labelAr: String) {
+    ALL("all", "الكل"),
+    WEDDINGS("weddings", "زواجات"),
+    NATURE("nature", "طبيعة"),
+    TRAVEL("travel", "سفر"),
+    ENERGETIC("energetic", "حماسي"),
+    CALM("calm", "هادئ"),
+    TURKISH("turkish", "تركي"),
+    FAVORITES("favorites", "المفضلة")
+}
+
+/**
+ * Section 9 + V12.2: Rich 19-Track Built-in Offline Library across 6 Categories + Phone File Picker + Online Licensed API
  */
 enum class BuiltinMusicTrack(
     val id: String,
@@ -265,18 +279,43 @@ enum class BuiltinMusicTrack(
     val moodAr: String,
     val bpmHint: Int,
     val rawResName: String,
-    val licenseInfoAr: String
+    val licenseInfoAr: String,
+    val category: MusicCategory = MusicCategory.ENERGETIC,
+    val durationHintSec: Int = 32
 ) {
-    EPIC_HORIZON("epic_horizon", "أفق ملحمي", "سينمائي ملهم", 96, "track_epic_horizon", "مدمج مرخّص للاستخدام التجاري"),
-    GOLDEN_DRAMA("golden_drama", "دراما ذهبية", "عاطفي دافئ", 78, "track_golden_drama", "مدمج مرخّص للاستخدام التجاري"),
-    WEDDING_ROMANCE("wedding_romance", "رومانسية الأعراس", "رومانسي هادئ", 72, "track_wedding_romance", "مدمج مرخّص للاستخدام التجاري"),
-    NATURE_SERENE("nature_serene", "سكينة الطبيعة", "هادئ للطبيعة والسياحة", 68, "track_nature_serene", "مدمج مرخّص للاستخدام التجاري"),
-    DESERT_ORIENTAL("desert_oriental", "شرقي وصحراوي", "شرقي وتراثي ملهم", 84, "track_desert_oriental", "مدمج مرخّص للاستخدام التجاري"),
-    ADVENTURE_DRIVE("adventure_drive", "انطلاقة مغامرة", "حماسي شبابي", 122, "track_adventure_drive", "مدمج مرخّص للاستخدام التجاري"),
-    MIDNIGHT_PULSE("midnight_pulse", "نبض ليلي", "إلكتروني وإيقاعي", 128, "track_midnight_pulse", "مدمج مرخّص للاستخدام التجاري"),
-    RHYTHM_ONLY("rhythm_only", "إيقاع بدون آلات", "دقات وإيقاع فقط", 100, "track_rhythm_only", "مدمج بدون آلات لحنية"),
-    CUSTOM("custom", "من جهازي / أونلاين", "ملف مخصص أو مرخص", 0, "", "المصدر حسب اختيار المستخدم"),
-    NONE("none", "بدون موسيقى", "صوت أصلي فقط", 0, "", "لا توجد موسيقى");
+    // 1. زواجات (Weddings — 3 مقاطع)
+    WEDDING_ROMANCE("wedding_romance", "رومانسية الأعراس", "رومانسي دافئ", 72, "track_wedding_romance", "مؤلَّف أصلي مرخّص للاستخدام التجاري", MusicCategory.WEDDINGS, 28),
+    WEDDING_ROYAL("wedding_royal", "زفة ملكية ناعمة", "وتريات وهارب فخم", 76, "track_wedding_royal", "مؤلَّف أصلي مرخّص للاستخدام التجاري", MusicCategory.WEDDINGS, 32),
+    WEDDING_WHITE_DREAM("wedding_white_dream", "حلم أبيض", "بيانو ووتريات حالمة", 70, "track_wedding_white_dream", "مؤلَّف أصلي مرخّص للاستخدام التجاري", MusicCategory.WEDDINGS, 32),
+
+    // 2. طبيعة (Nature — 3 مقاطع)
+    NATURE_SERENE("nature_serene", "سكينة الطبيعة", "هادئ للطبيعة والسياحة", 68, "track_nature_serene", "مؤلَّف أصلي مرخّص للاستخدام التجاري", MusicCategory.NATURE, 28),
+    NATURE_MORNING_MIST("nature_morning_mist", "ضباب الصباح الجبلي", "ناي هادئ وقمم مفتوحة", 66, "track_nature_morning_mist", "مؤلَّف أصلي مرخّص للاستخدام التجاري", MusicCategory.NATURE, 32),
+    NATURE_OCEAN_BREEZE("nature_ocean_breeze", "نسيم البحر والغابات", "أمواج ناعمة وهارب", 72, "track_nature_ocean_breeze", "مؤلَّف أصلي مرخّص للاستخدام التجاري", MusicCategory.NATURE, 32),
+
+    // 3. سفر (Travel — 3 مقاطع)
+    DESERT_ORIENTAL("desert_oriental", "شرقي وصحراوي", "شرقي وتراثي ملهم", 84, "track_desert_oriental", "مؤلَّف أصلي مرخّص للاستخدام التجاري", MusicCategory.TRAVEL, 28),
+    TRAVEL_HORIZON_ROAD("travel_horizon_road", "طريق الأفق المفتوح", "إيقاع رحلات متفائل", 108, "track_travel_horizon_road", "مؤلَّف أصلي مرخّص للاستخدام التجاري", MusicCategory.TRAVEL, 32),
+    TRAVEL_GOLDEN_COAST("travel_golden_coast", "الساحل الذهبي", "غيتار مشمس وسفر", 100, "track_travel_golden_coast", "مؤلَّف أصلي مرخّص للاستخدام التجاري", MusicCategory.TRAVEL, 32),
+
+    // 4. حماسي (Energetic — 4 مقاطع)
+    EPIC_HORIZON("epic_horizon", "أفق ملحمي", "سينمائي ملهم", 96, "track_epic_horizon", "مؤلَّف أصلي مرخّص للاستخدام التجاري", MusicCategory.ENERGETIC, 30),
+    ADVENTURE_DRIVE("adventure_drive", "انطلاقة مغامرة", "حماسي شبابي", 122, "track_adventure_drive", "مؤلَّف أصلي مرخّص للاستخدام التجاري", MusicCategory.ENERGETIC, 26),
+    MIDNIGHT_PULSE("midnight_pulse", "نبض ليلي", "إلكتروني وإيقاعي", 128, "track_midnight_pulse", "مؤلَّف أصلي مرخّص للاستخدام التجاري", MusicCategory.ENERGETIC, 30),
+    RHYTHM_ONLY("rhythm_only", "إيقاع بدون آلات", "دقات وإيقاع فقط", 100, "track_rhythm_only", "مدمج بدون آلات لحنية — مرخّص", MusicCategory.ENERGETIC, 26),
+
+    // 5. هادئ (Calm — 3 مقاطع)
+    GOLDEN_DRAMA("golden_drama", "دراما ذهبية", "عاطفي دافئ", 78, "track_golden_drama", "مؤلَّف أصلي مرخّص للاستخدام التجاري", MusicCategory.CALM, 30),
+    CALM_TWILIGHT_PIANO("calm_twilight_piano", "بيانو الغسق الهادئ", "بيانو دافئ وتأملي", 62, "track_calm_twilight_piano", "مؤلَّف أصلي مرخّص للاستخدام التجاري", MusicCategory.CALM, 32),
+    CALM_SOFT_MEMORIES("calm_soft_memories", "ذكريات هادئة", "مفاتيح ناعمة ووتريات", 68, "track_calm_soft_memories", "مؤلَّف أصلي مرخّص للاستخدام التجاري", MusicCategory.CALM, 32),
+
+    // 6. تركي (Turkish Maqam — 3 مقاطع أصلية)
+    TURKISH_HICAZ_NIGHT("turkish_hicaz_night", "ليل إسطنبول (حجاز)", "عود تركي ودربكة هادئة", 88, "track_turkish_hicaz_night", "مؤلَّف أصلي بمقام حجاز — مرخّص", MusicCategory.TURKISH, 32),
+    TURKISH_BAHAR_NEY("turkish_bahar_ney", "ناي الربيع (نهاوند)", "ناي تركي وقانون شاعري", 76, "track_turkish_bahar_ney", "مؤلَّف أصلي بمقام نهاوند — مرخّص", MusicCategory.TURKISH, 32),
+    TURKISH_ANATOLIA_SAZ("turkish_anatolia_saz", "أوتار الأناضول (كرد)", "ساز تركي وإيقاع دافئ", 94, "track_turkish_anatolia_saz", "مؤلَّف أصلي بمقام كرد — مرخّص", MusicCategory.TURKISH, 32),
+
+    CUSTOM("custom", "ملف صوت من جهازي", "ملف مخصص أو مرخّص", 0, "", "المصدر حسب اختيار المستخدم", MusicCategory.ALL, 0),
+    NONE("none", "بدون موسيقى", "صوت أصلي فقط", 0, "", "لا توجد موسيقى", MusicCategory.ALL, 0);
 
     companion object {
         fun fromId(id: String?): BuiltinMusicTrack = entries.firstOrNull { it.id == id } ?: EPIC_HORIZON
