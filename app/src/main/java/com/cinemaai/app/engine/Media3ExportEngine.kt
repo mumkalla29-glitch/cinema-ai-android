@@ -156,8 +156,27 @@ class Media3ExportEngine(private val context: Context) {
             }
             val isWmOnly = shotOverlay === watermarkOnlyBmp && shotOverlay != null
 
-            // Note: Keep per-shot LUT atlas when custom LUT is absent only if style matches,
-            // otherwise load the shared movie LUT for unified color identity across all clips!
+            // V12.0 Camera-to-Export Color Parity:
+            // - RECORD_WITH_LUT clips already have their 3D .cube LUT baked by GPU: apply only gentle unification (22%)!
+            // - ORIGINAL_PLUS_METADATA clips keep lossless pixels and apply their captured LUT cleanly if present.
+            val camMeta = clip.cameraMeta
+            val cameraLutBaked = camMeta != null && camMeta.lutEnabled && camMeta.lutMode == com.cinemaai.app.model.CameraLutMode.RECORD_WITH_LUT
+            val effectiveClipLutStrength = if (cameraLutBaked) (decision.lutStrength * 0.22f).coerceIn(0f, 0.25f) else decision.lutStrength
+            val clipLutBitmap = if (
+                camMeta != null &&
+                camMeta.lutEnabled &&
+                camMeta.lutMode == com.cinemaai.app.model.CameraLutMode.ORIGINAL_PLUS_METADATA &&
+                camMeta.lutRef.isNotBlank() &&
+                plan.customLutUriString.isNullOrBlank()
+            ) {
+                com.cinemaai.app.engine.LutLibraryEngine.parseLutFromRef(context, camMeta.lutRef)?.atlasBitmap ?: lutBitmap
+            } else {
+                lutBitmap
+            }
+            if (camMeta != null) {
+                auditLines.add("  ↳ بيانات الكاميرا لمقطع #${decision.userOrder}: ${camMeta.summaryAr}")
+            }
+
             videoEffects.add(
                 CinematicShaderEffect(
                     style = CinematicStyle.fromId(decision.styleId),
@@ -175,12 +194,12 @@ class Media3ExportEngine(private val context: Context) {
                     flashInUs = decision.flashInMs * 1000L,
                     transitionKind = decision.transitionKind,
                     transitionDurationUs = decision.transitionDurationMs * 1000L,
-                    lutStrength = decision.lutStrength,
+                    lutStrength = effectiveClipLutStrength,
                     protectSkinTones = decision.protectSkinTones,
                     sharpenStrength = decision.sharpenStrength,
                     enableFilmLook = plan.enableFilmLook,
                     enableCinemaBars = plan.enableCinemaBars,
-                    customLutAtlas = lutBitmap,
+                    customLutAtlas = clipLutBitmap,
                     overlayBitmap = shotOverlay,
                     overlayDurationUs = (plan.titleOverlay.introDurationSec * 1_000_000L).toLong().coerceAtLeast(1_500_000L),
                     overlayPersistentWatermark = isWmOnly,

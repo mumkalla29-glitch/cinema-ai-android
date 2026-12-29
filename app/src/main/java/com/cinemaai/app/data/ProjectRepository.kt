@@ -348,6 +348,7 @@ class ProjectRepository(context: Context) {
                 put("thumbnailPath", c.thumbnailPath ?: JSONObject.NULL)
                 put("userOrder", idx + 1)
                 put("keepPriority", c.keepPriority.id)
+                if (c.cameraMeta != null) put("cameraMeta", c.cameraMeta.toJson())
             })
         }
         prefs.edit().putString(scopedKey(pid, KEY_CLIPS), arr.toString()).apply()
@@ -379,7 +380,8 @@ class ProjectRepository(context: Context) {
                             mimeType = o.optString("mimeType", "video/mp4"),
                             thumbnailPath = if (o.isNull("thumbnailPath")) null else o.optString("thumbnailPath"),
                             userOrder = i + 1,
-                            keepPriority = prio
+                            keepPriority = prio,
+                            cameraMeta = CameraCaptureMetadata.fromJson(o.optJSONObject("cameraMeta"))
                         )
                     )
                 }
@@ -523,6 +525,38 @@ class ProjectRepository(context: Context) {
         prefs.edit().putString(KEY_CINEMATIC_DNA, root.toString()).apply()
     }
 
+    // ---- V12.0 Cinema Camera Pro: Editable Shooting Profiles & Filter Favorites ----
+    fun loadCameraShootingProfiles(): List<CinemaShootingProfile> {
+        val raw = prefs.getString(KEY_CAMERA_PROFILES, null) ?: return CinemaShootingProfile.defaults
+        return runCatching {
+            val arr = JSONArray(raw)
+            val saved = buildList {
+                for (i in 0 until arr.length()) add(CinemaShootingProfile.fromJson(arr.getJSONObject(i)))
+            }
+            if (saved.isEmpty()) CinemaShootingProfile.defaults else saved
+        }.getOrDefault(CinemaShootingProfile.defaults)
+    }
+
+    fun saveCameraShootingProfile(profile: CinemaShootingProfile): List<CinemaShootingProfile> {
+        val current = loadCameraShootingProfiles().toMutableList()
+        val idx = current.indexOfFirst { it.id == profile.id }
+        if (idx >= 0) current[idx] = profile else current.add(profile)
+        val arr = JSONArray()
+        current.forEach { arr.put(it.toJson()) }
+        prefs.edit().putString(KEY_CAMERA_PROFILES, arr.toString()).apply()
+        return current
+    }
+
+    fun getFavoriteCameraFilterIds(): Set<String> =
+        prefs.getStringSet(KEY_CAMERA_FAV_FILTERS, emptySet())?.toSet() ?: emptySet()
+
+    fun toggleFavoriteCameraFilter(filterId: String): Set<String> {
+        val next = getFavoriteCameraFilterIds().toMutableSet()
+        if (!next.add(filterId)) next.remove(filterId)
+        prefs.edit().putStringSet(KEY_CAMERA_FAV_FILTERS, next).apply()
+        return next
+    }
+
     fun clearProject() {
         val pid = getActiveProjectId()
         prefs.edit()
@@ -544,5 +578,7 @@ class ProjectRepository(context: Context) {
         private const val KEY_FAVORITES = "favorite_music_ids"
         private const val KEY_USER_STYLE_PROFILE = "user_style_profile_json"
         private const val KEY_CINEMATIC_DNA = "cinematic_dna_profiles_json"
+        private const val KEY_CAMERA_PROFILES = "camera_shooting_profiles_json"
+        private const val KEY_CAMERA_FAV_FILTERS = "camera_favorite_filters"
     }
 }

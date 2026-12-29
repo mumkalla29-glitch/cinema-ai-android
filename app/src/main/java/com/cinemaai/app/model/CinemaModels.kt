@@ -5,6 +5,7 @@ package com.cinemaai.app.model
  */
 enum class StudioTab(val id: String, val labelAr: String) {
     PROJECT("project", "المشروع"),
+    CAMERA("camera", "الكاميرا"),
     DIRECTOR("director", "المخرج"),
     HOLLYWOOD("hollywood", "هوليوود"),
     ACADEMY("academy", "المدرسة"),
@@ -426,7 +427,8 @@ data class ClipItem(
     val mimeType: String,
     val thumbnailPath: String?,
     val userOrder: Int,
-    val keepPriority: ClipKeepPriority = ClipKeepPriority.AUTO
+    val keepPriority: ClipKeepPriority = ClipKeepPriority.AUTO,
+    val cameraMeta: CameraCaptureMetadata? = null
 ) {
     val orientationAr: String
         get() = when {

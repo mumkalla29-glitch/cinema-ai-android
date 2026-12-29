@@ -55,7 +55,7 @@ fun HollywoodStudioTab(
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Hollywood AI Director Engine", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = CinemaText)
+                            Text("محرك المخرج السينمائي الذكي", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = CinemaText)
                             Text("القاعدة الذهبية: أحيانًا أفضل قرار سينمائي هو عدم إضافة أي مؤثر.", fontSize = 10.sp, color = CinemaAccentBright)
                         }
                         Switch(checked = settings.enableHollywoodEngine, onCheckedChange = { vm.setHollywoodEngineEnabled(it) })
@@ -332,19 +332,19 @@ fun HollywoodStudioTab(
                 title = "المؤثرات البصرية السينمائية (قابلة للتحكم أو الإيقاف)",
                 subtitle = "تعمل على GPU بلطف دون تشويه الوجوه"
             ) {
-                LabeledSlider("Halation (توهج الفيلم الدافئ)", "${(fx.halationAmount * 100).toInt()}%", fx.halationAmount, 0f..0.45f) { vm.updateShaderFx(fx.copy(halationAmount = it)) }
-                LabeledSlider("Bloom (نعومة الإضاءة)", "${(fx.bloomAmount * 100).toInt()}%", fx.bloomAmount, 0f..0.45f) { vm.updateShaderFx(fx.copy(bloomAmount = it)) }
-                LabeledSlider("Lens Flare (للقطات البطلة)", "${(fx.lensFlareAmount * 100).toInt()}%", fx.lensFlareAmount, 0f..0.40f) { vm.updateShaderFx(fx.copy(lensFlareAmount = it)) }
-                LabeledSlider("Depth of Field (عزل لطيف للأطراف)", "${(fx.dofSoftness * 100).toInt()}%", fx.dofSoftness, 0f..0.45f) { vm.updateShaderFx(fx.copy(dofSoftness = it)) }
-                LabeledSlider("Selective Color (إبراز الألوان الغنية)", "${(fx.selectiveColorBoost * 100).toInt()}%", fx.selectiveColorBoost, 0f..0.45f) { vm.updateShaderFx(fx.copy(selectiveColorBoost = it)) }
-                LabeledSlider("Highlight Roll-Off (تدرّج سينمائي للسطوع والظلال)", "${(fx.highlightRollOff * 100).toInt()}%", fx.highlightRollOff, 0f..0.85f) { vm.updateShaderFx(fx.copy(highlightRollOff = it)) }
+                LabeledSlider("توهّج الفيلم الدافئ", "${(fx.halationAmount * 100).toInt()}%", fx.halationAmount, 0f..0.45f) { vm.updateShaderFx(fx.copy(halationAmount = it)) }
+                LabeledSlider("نعومة الإضاءة", "${(fx.bloomAmount * 100).toInt()}%", fx.bloomAmount, 0f..0.45f) { vm.updateShaderFx(fx.copy(bloomAmount = it)) }
+                LabeledSlider("وهج العدسة (للقطات البطلة)", "${(fx.lensFlareAmount * 100).toInt()}%", fx.lensFlareAmount, 0f..0.40f) { vm.updateShaderFx(fx.copy(lensFlareAmount = it)) }
+                LabeledSlider("عزل لطيف للأطراف", "${(fx.dofSoftness * 100).toInt()}%", fx.dofSoftness, 0f..0.45f) { vm.updateShaderFx(fx.copy(dofSoftness = it)) }
+                LabeledSlider("إبراز الألوان الغنية", "${(fx.selectiveColorBoost * 100).toInt()}%", fx.selectiveColorBoost, 0f..0.45f) { vm.updateShaderFx(fx.copy(selectiveColorBoost = it)) }
+                LabeledSlider("تدرّج سينمائي للسطوع والظلال", "${(fx.highlightRollOff * 100).toInt()}%", fx.highlightRollOff, 0f..0.85f) { vm.updateShaderFx(fx.copy(highlightRollOff = it)) }
             }
         }
 
         // Section 18: Multi-Slot Cinematic DNA
         item {
             PanelCard(
-                title = "الهوية السينمائية الخاصة بك (Cinematic DNA)",
+                title = "الهوية السينمائية الخاصة بك",
                 subtitle = "احفظ بصمتك الخاصة لكل نوع تصوير وطبّقها بنقرة واحدة"
             ) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

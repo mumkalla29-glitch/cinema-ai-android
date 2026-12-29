@@ -68,6 +68,9 @@ fun CinemaStudioScreen(vm: MainViewModel) {
     val canUndo by vm.canUndo.collectAsState()
     val canRedo by vm.canRedo.collectAsState()
     val toastMsg by vm.toastMessage.collectAsState()
+    val cameraSessionClips by vm.cameraSessionClips.collectAsState()
+    val cameraShootingProfiles by vm.cameraShootingProfiles.collectAsState()
+    val favCameraFilterIds by vm.favCameraFilterIds.collectAsState()
 
     var previewUri by remember { mutableStateOf<Pair<String, String>?>(null) }
     var deleteCandidate by remember { mutableStateOf<ClipItem?>(null) }
@@ -99,6 +102,18 @@ fun CinemaStudioScreen(vm: MainViewModel) {
         if (uri != null) vm.importCubeLut(uri)
     }
 
+    // Full-bleed Blackmagic-style Cinema Camera Pro mode (hides Studio chrome!)
+    if (activeTab == StudioTab.CAMERA) {
+        CinemaCameraProTab(
+            vm = vm,
+            sessionClips = cameraSessionClips,
+            shootingProfiles = cameraShootingProfiles,
+            favFilterIds = favCameraFilterIds,
+            onExitCamera = { vm.selectTab(StudioTab.PROJECT) }
+        )
+        return
+    }
+
     Scaffold(
         containerColor = CinemaBg,
         topBar = {
@@ -122,7 +137,7 @@ fun CinemaStudioScreen(vm: MainViewModel) {
                         Icon(Icons.Rounded.MovieFilter, contentDescription = null, tint = CinemaAccent, modifier = Modifier.size(20.dp))
                     }
                     Column {
-                        Text("CINEMA AI", fontWeight = FontWeight.ExtraBold, fontSize = 16.sp, color = CinemaText, letterSpacing = 0.8.sp)
+                        Text("سينما AI", fontWeight = FontWeight.ExtraBold, fontSize = 16.sp, color = CinemaText)
                         Text(settings.productionMode.labelAr, fontSize = 10.sp, color = CinemaAccentBright)
                     }
                 }
@@ -152,7 +167,7 @@ fun CinemaStudioScreen(vm: MainViewModel) {
                     ) {
                         Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(14.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("إنتاج AI", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("إنتاج ذكي", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
                     }
                 }
             }
@@ -187,6 +202,7 @@ fun CinemaStudioScreen(vm: MainViewModel) {
                         val selected = activeTab == tab
                         val icon = when (tab) {
                             StudioTab.PROJECT -> Icons.Rounded.VideoLibrary
+                            StudioTab.CAMERA -> Icons.Rounded.Videocam
                             StudioTab.DIRECTOR -> Icons.Rounded.AutoAwesome
                             StudioTab.HOLLYWOOD -> Icons.Rounded.Stars
                             StudioTab.ACADEMY -> Icons.Rounded.School
@@ -213,6 +229,7 @@ fun CinemaStudioScreen(vm: MainViewModel) {
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
             when (activeTab) {
+                StudioTab.CAMERA -> Unit
                 StudioTab.PROJECT -> ProjectStudioTab(
                     vm = vm,
                     clips = clips,

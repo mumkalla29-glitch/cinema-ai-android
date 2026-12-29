@@ -912,17 +912,21 @@ object HollywoodAiDirectorEngine {
             )
 
             // TRUE inter-scene color matching to project median!
+            // V12.0: When Camera Pro clips have mixed baked filters, widen match authority to unify the film seamlessly.
+            val camMeta = clip.cameraMeta
+            val hasBakedCameraLut = camMeta != null && camMeta.lutEnabled && camMeta.lutMode == CameraLutMode.RECORD_WITH_LUT
+            val matchGain = if (hasBakedCameraLut) 1.25f else 1.0f
             val expOffset = if (settings.enableColorGrading) {
-                ((medianLuma - (a?.avgBrightness ?: 128)) / 300f).coerceIn(-0.18f, 0.18f)
+                (((medianLuma - (a?.avgBrightness ?: 128)) / 300f) * matchGain).coerceIn(-0.20f, 0.20f)
             } else 0f
             val wbOffset = if (settings.enableColorGrading) {
-                ((medianWarm - (a?.warmBias ?: 6f)) / 240f).coerceIn(-0.10f, 0.10f)
+                (((medianWarm - (a?.warmBias ?: 6f)) / 240f) * matchGain).coerceIn(-0.14f, 0.14f)
             } else 0f
             val satTrim = if (settings.enableColorGrading) {
-                ((medianSat - (a?.avgSaturation ?: 44)) / 180f).coerceIn(-0.18f, 0.18f)
+                (((medianSat - (a?.avgSaturation ?: 44)) / 180f) * matchGain).coerceIn(-0.22f, 0.22f)
             } else 0f
             val conTrim = if (settings.enableColorGrading) {
-                ((medianContrast - (a?.avgContrast ?: 1.0f)) * 0.45f).coerceIn(-0.14f, 0.14f)
+                (((medianContrast - (a?.avgContrast ?: 1.0f)) * 0.45f) * matchGain).coerceIn(-0.16f, 0.16f)
             } else 0f
 
             // Visual-similarity & DNA/Academy-informed transition picker (ZERO modulo rotation!)
@@ -965,6 +969,7 @@ object HollywoodAiDirectorEngine {
 
             shotCounter++
             val subTag = if (sub.subShotIndex > 1) " (جزء ${sub.subShotIndex})" else ""
+            val camNote = camMeta?.let { " | ${it.lensLabel} • ISO ${it.iso} • ${it.shutterLabel} • ${it.wbKelvin}K" }.orEmpty()
             val decision = ClipEditDecision(
                 clipId = clip.id,
                 shotIndex = shotCounter,
@@ -989,8 +994,9 @@ object HollywoodAiDirectorEngine {
                 lightingScore = (((a?.avgBrightness ?: 128) / 255f) * 100).toInt().coerceIn(25, 100),
                 sharpnessScore = a?.sharpnessScore ?: 75,
                 analyzedBy = a?.analyzedBy ?: "hollywood_v7",
-                directorNoteAr = "${arcPoint.labelAr} • ${rule.labelAr}: $transReason",
+                directorNoteAr = "${arcPoint.labelAr} • ${rule.labelAr}: $transReason$camNote",
                 issues = buildList {
+                    if (hasBakedCameraLut) add("فلتر مدمج بالكاميرا — توحيد لوني لطيف")
                     if (abs(expOffset) >= 0.04f) add("توحيد تعريض (${if (expOffset > 0) "+" else ""}${"%.2f".format(expOffset)})")
                     if (abs(wbOffset) >= 0.03f) add("موازنة حرارة الألوان")
                     if ((a?.faceCount ?: 0) > 0) add("حماية البشرة وتأطير الوجه")

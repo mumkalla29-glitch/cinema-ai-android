@@ -185,7 +185,7 @@ fun ColorAndAudioStudioTab(
 
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     item { FilterChip(selected = settings.enableColorGrading, onClick = { vm.setEnableColorGrading(!settings.enableColorGrading) }, label = { Text("تلوين تلقائي", fontSize = 11.sp) }) }
-                    item { FilterChip(selected = settings.enableFilmLook, onClick = { vm.setEnableFilmLook(!settings.enableFilmLook) }, label = { Text("Vignette & Grain", fontSize = 11.sp) }) }
+                    item { FilterChip(selected = settings.enableFilmLook, onClick = { vm.setEnableFilmLook(!settings.enableFilmLook) }, label = { Text("تظليل وحبيبات الفيلم", fontSize = 11.sp) }) }
                     item { FilterChip(selected = settings.enableCinemaBars, onClick = { vm.setEnableCinemaBars(!settings.enableCinemaBars) }, label = { Text("أشرطة 2.35:1", fontSize = 11.sp) }) }
                     item { FilterChip(selected = settings.enableSharpen, onClick = { vm.setEnableSharpen(!settings.enableSharpen) }, label = { Text("تحسين الحدة", fontSize = 11.sp) }) }
                     item { FilterChip(selected = settings.enableDenoise, onClick = { vm.setEnableDenoise(!settings.enableDenoise) }, label = { Text("تقليل الضوضاء", fontSize = 11.sp) }) }
@@ -288,7 +288,7 @@ fun ColorAndAudioStudioTab(
                     OutlinedTextField(
                         value = musicQuery,
                         onValueChange = { musicQuery = it },
-                        placeholder = { Text("cinematic, wedding, arabic...", fontSize = 11.sp) },
+                        placeholder = { Text("سينمائي، أعراس، طبيعة، حماس...", fontSize = 11.sp) },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(10.dp)
@@ -330,7 +330,7 @@ fun ColorAndAudioStudioTab(
                     item { FilterChip(selected = !settings.keepOriginalAudio, onClick = { vm.setKeepOriginalAudio(false) }, label = { Text("كتم 100% (موسيقى فقط)", fontSize = 11.sp) }) }
                     item { FilterChip(selected = settings.keepOriginalAudio && settings.autoMuteNonDialogue, onClick = { vm.setKeepOriginalAudio(true); vm.setAutoMuteNonDialogue(true) }, label = { Text("ذكي (حوار فقط + كتم الطبيعة)", fontSize = 11.sp) }) }
                     item { FilterChip(selected = settings.keepOriginalAudio && !settings.autoMuteNonDialogue, onClick = { vm.setKeepOriginalAudio(true); vm.setAutoMuteNonDialogue(false) }, label = { Text("إبقاء كل الأصوات الأصلية", fontSize = 11.sp) }) }
-                    item { FilterChip(selected = settings.enableAudioDucking, onClick = { vm.setEnableAudioDucking(!settings.enableAudioDucking) }, label = { Text("Audio Ducking", fontSize = 11.sp) }) }
+                    item { FilterChip(selected = settings.enableAudioDucking, onClick = { vm.setEnableAudioDucking(!settings.enableAudioDucking) }, label = { Text("خفض الموسيقى أثناء الكلام", fontSize = 11.sp) }) }
                     item { FilterChip(selected = settings.enableWindReduction, onClick = { vm.setEnableWindReduction(!settings.enableWindReduction) }, label = { Text("تقليل الرياح", fontSize = 11.sp) }) }
                 }
             }
@@ -610,10 +610,10 @@ fun ExportAndProfileStudioTab(
                             Text(if (showAudit) "إخفاء السجل" else "سجل", fontSize = 10.sp)
                         }
                         OutlinedButton(onClick = { showOtio = !showOtio }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-                            Text("OTIO", fontSize = 10.sp)
+                            Text("جدول زمني", fontSize = 10.sp)
                         }
                         OutlinedButton(onClick = { showJson = !showJson }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-                            Text("EDL", fontSize = 10.sp)
+                            Text("قرارات", fontSize = 10.sp)
                         }
                     }
                     if (showAudit && !res.verificationReport?.renderAuditLogAr.isNullOrBlank()) {

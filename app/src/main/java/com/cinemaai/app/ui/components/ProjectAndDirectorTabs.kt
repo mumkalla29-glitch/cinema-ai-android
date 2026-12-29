@@ -66,7 +66,7 @@ fun ProjectStudioTab(
                         Box(
                             modifier = Modifier.clip(RoundedCornerShape(99.dp)).background(CinemaAccentDim).padding(horizontal = 10.dp, vertical = 4.dp)
                         ) {
-                            Text("v3.0 Studio", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = CinemaAccentBright)
+                            Text("استوديو احترافي", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = CinemaAccentBright)
                         }
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -536,7 +536,7 @@ fun DirectorStudioTab(
                         FilterChip(
                             selected = settings.smartHook,
                             onClick = { vm.setSmartHook(!settings.smartHook) },
-                            label = { Text("Smart Hook (أقوى أول 3ث)", fontSize = 11.sp) }
+                            label = { Text("افتتاحية خاطفة (أول 3ث)", fontSize = 11.sp) }
                         )
                     }
                     item {

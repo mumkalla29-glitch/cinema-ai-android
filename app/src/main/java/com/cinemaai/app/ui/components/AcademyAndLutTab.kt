@@ -211,10 +211,10 @@ fun AcademyAndLutTab(
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Icon(Icons.Rounded.Psychology, contentDescription = null, tint = CinemaSuccess, modifier = Modifier.size(20.dp))
-                            Text("MY DIRECTOR'S BRAIN", fontWeight = FontWeight.ExtraBold, fontSize = 13.sp, color = CinemaText)
+                            Text("ذاكرة المخرج الذكي", fontWeight = FontWeight.ExtraBold, fontSize = 13.sp, color = CinemaText)
                         }
                         Box(modifier = Modifier.clip(RoundedCornerShape(99.dp)).background(CinemaSuccess.copy(alpha = 0.16f)).padding(horizontal = 8.dp, vertical = 2.dp)) {
-                            Text("SQLite فعلي", fontSize = 9.sp, color = CinemaSuccess, fontWeight = FontWeight.Bold)
+                            Text("قاعدة بيانات محلية", fontSize = 9.sp, color = CinemaSuccess, fontWeight = FontWeight.Bold)
                         }
                     }
 
@@ -476,7 +476,7 @@ fun AcademyAndLutTab(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text("AI Director Optimization", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = CinemaAccentBright)
+                                    Text("تحسين المخرج الذكي", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = CinemaAccentBright)
                                     Text("يكتشف التعارضات الفنية بين المراجع ويوازنها تلقائيًا", fontSize = 9.sp, color = CinemaMuted)
                                 }
                                 Switch(checked = aiOptimizeMix, onCheckedChange = { aiOptimizeMix = it })

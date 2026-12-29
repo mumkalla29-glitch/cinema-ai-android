@@ -117,6 +117,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _hasFreesoundKey = MutableStateFlow(repo.getApiKey("freesound").isNotBlank())
     val hasFreesoundKey: StateFlow<Boolean> = _hasFreesoundKey.asStateFlow()
 
+    // V12.0 Cinema Camera Pro state
+    private val _cameraSessionClips = MutableStateFlow<List<CameraSessionClip>>(emptyList())
+    val cameraSessionClips: StateFlow<List<CameraSessionClip>> = _cameraSessionClips.asStateFlow()
+
+    private val _cameraShootingProfiles = MutableStateFlow(repo.loadCameraShootingProfiles())
+    val cameraShootingProfiles: StateFlow<List<CinemaShootingProfile>> = _cameraShootingProfiles.asStateFlow()
+
+    private val _favCameraFilterIds = MutableStateFlow(repo.getFavoriteCameraFilterIds())
+    val favCameraFilterIds: StateFlow<Set<String>> = _favCameraFilterIds.asStateFlow()
+
     private val _pipelineState = MutableStateFlow<PipelineState>(PipelineState.Idle)
     val pipelineState: StateFlow<PipelineState> = _pipelineState.asStateFlow()
 
@@ -1701,6 +1711,78 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleFavoriteLut(lutId: String) {
         _favLutIds.value = academyRepo.toggleFavoriteLut(lutId)
+    }
+
+    // ---- V12.0 Cinema Camera Pro: Session Clips, Profiles & One-Tap Film Workflow ----
+    fun recordCameraSessionClip(uri: Uri, displayName: String, durationMs: Long, meta: CameraCaptureMetadata) {
+        viewModelScope.launch {
+            val size = withContext(Dispatchers.IO) {
+                runCatching {
+                    getApplication<Application>().contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: 0L
+                }.getOrDefault(0L)
+            }
+            val sessionClip = CameraSessionClip(
+                uriString = uri.toString(),
+                displayName = displayName,
+                durationMs = durationMs,
+                sizeBytes = size,
+                metadata = meta
+            )
+            _cameraSessionClips.value = _cameraSessionClips.value + sessionClip
+            _toastMessage.value = "تم حفظ اللقطة #${_cameraSessionClips.value.size} مع بيانات التصوير ✓"
+        }
+    }
+
+    fun removeCameraSessionClip(uriString: String) {
+        _cameraSessionClips.value = _cameraSessionClips.value.filterNot { it.uriString == uriString }
+    }
+
+    fun saveCameraShootingProfile(profile: CinemaShootingProfile) {
+        _cameraShootingProfiles.value = repo.saveCameraShootingProfile(profile)
+        _toastMessage.value = "تم حفظ «${profile.nameAr}» ✓"
+    }
+
+    fun toggleFavoriteCameraFilter(filterId: String) {
+        _favCameraFilterIds.value = repo.toggleFavoriteCameraFilter(filterId)
+    }
+
+    fun importCameraSessionAndCreateFilm() {
+        val session = _cameraSessionClips.value
+        if (session.isEmpty()) {
+            _toastMessage.value = "صوّر مقطعًا واحدًا على الأقل أولًا."
+            return
+        }
+        viewModelScope.launch {
+            val current = _clips.value.toMutableList()
+            var added = 0
+            for (sc in session) {
+                if (current.size >= MAX_CLIPS) break
+                if (current.any { it.uriString == sc.uriString }) continue
+                try {
+                    val uri = Uri.parse(sc.uriString)
+                    val inspected = withContext(Dispatchers.IO) {
+                        inspector.inspectVideo(uri, current.size + 1)
+                    }
+                    current.add(inspected.copy(cameraMeta = sc.metadata))
+                    added++
+                } catch (e: Exception) {
+                    _toastMessage.value = "تعذّر استيراد ${sc.displayName}: ${e.message ?: ""}"
+                }
+            }
+            if (current.isNotEmpty()) {
+                commitClips(current)
+                // Infer initial production mode from the majority shooting profile when user is on Auto
+                val topProfileId = session.groupingBy { it.metadata.shootingProfileId }.eachCount().maxByOrNull { it.value }?.key
+                val matchedProfile = _cameraShootingProfiles.value.firstOrNull { it.id == topProfileId }
+                if (matchedProfile != null && _settings.value.productionMode == ProductionMode.AUTO_DIRECTOR) {
+                    val inferredMode = ProductionMode.fromId(matchedProfile.mappedProductionModeId)
+                    updateSettings(_settings.value.copy(productionMode = inferredMode, enableColorGrading = true))
+                }
+                _toastMessage.value = "تم استيراد $added لقطات مع بيانات الكاميرا — جاري الإخراج السينمائي..."
+                _activeTab.value = StudioTab.DIRECTOR
+                createVideo(reuseCachedPlan = false)
+            }
+        }
     }
 
     private fun refreshAcademyFromDb() {
