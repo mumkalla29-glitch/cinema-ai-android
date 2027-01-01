@@ -293,28 +293,25 @@ class LocalMediaInspector(private val context: Context) {
      * V9.0: Fixed frame sampling cap! Actually honors caller's requested count (up to 18 frames)
      * so ShotDetectionEngine sees real mid-clip scene cuts instead of being starved at 8 frames.
      */
-    fun sampleFramesForAnalysis(uri: Uri, durationMs: Long, count: Int = 10, maxEdge: Int = 320): List<SampledFrame> {
+    fun sampleFramesForAnalysis(uri: Uri, durationMs: Long, count: Int = 10, maxEdge: Int = 320, startMs: Long = 0L): List<SampledFrame> {
         val frames = mutableListOf<SampledFrame>()
-        val safeDur = durationMs.coerceAtLeast(500L)
-        val actualCount = when {
-            safeDur < 3000L -> count.coerceIn(3, 4)
-            safeDur < 7000L -> count.coerceIn(5, 8)
-            safeDur < 15000L -> count.coerceIn(8, 12)
-            else -> count.coerceIn(10, 18)
-        }
+        val safeDur = durationMs.coerceAtLeast(100L)
+        val actualCount = count.coerceIn(3,120)
         val retriever = MediaMetadataRetriever()
-        val useExactSeek = safeDur <= 18_000L
         try {
             retriever.setDataSource(context, uri)
-            for (i in 0 until actualCount) {
-                val tMs = (((i + 0.5) / actualCount) * safeDur).toLong()
-                    .coerceIn(50L, (safeDur - 80L).coerceAtLeast(50L))
-                val bmp = if (useExactSeek) {
-                    retriever.getFrameAtTime(tMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
-                        ?: retriever.getFrameAtTime(tMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                } else {
-                    retriever.getFrameAtTime(tMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                }
+            val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 1920
+            val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 1080
+            val scale = minOf(1f, maxEdge.toFloat()/maxOf(width,height,1))
+            val dstW = (width*scale).toInt().coerceAtLeast(2)
+            val dstH = (height*scale).toInt().coerceAtLeast(2)
+            for(i in 0 until actualCount) {
+                val tMs = startMs + (((i+.5)/actualCount)*safeDur).toLong().coerceIn(0L,(safeDur-1).coerceAtLeast(0L))
+                val bmp = runCatching {
+                    if(android.os.Build.VERSION.SDK_INT>=27) retriever.getScaledFrameAtTime(tMs*1000L,MediaMetadataRetriever.OPTION_CLOSEST,dstW,dstH)
+                        ?: retriever.getFrameAtTime(tMs*1000L,MediaMetadataRetriever.OPTION_CLOSEST)
+                    else retriever.getFrameAtTime(tMs*1000L,MediaMetadataRetriever.OPTION_CLOSEST)
+                }.getOrNull()
                 if (bmp != null) {
                     val scaled = scaleDownBitmap(bmp, maxEdge)
                     if (scaled !== bmp) bmp.recycle()

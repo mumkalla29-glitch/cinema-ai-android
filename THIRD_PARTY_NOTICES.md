@@ -1,7 +1,7 @@
 # THIRD-PARTY NOTICES — CINEMA AI STUDIO PRO V12
 
 CINEMA AI Android runs 100% natively on Android (Kotlin, Jetpack Compose, **Media3 Transformer**, **Android Camera2**, **OpenGL ES 2.0**, **MediaCodec**).
-Zero Python runtimes, zero GPL/AGPL source code, and zero bloated C++ desktop frameworks are bundled inside the ~25 MB offline APK.
+Zero Python runtimes or GPL/AGPL source code. V13 includes the native OpenCV Android AAR; APK size may increase.
 
 ---
 
@@ -29,10 +29,10 @@ Zero Python runtimes, zero GPL/AGPL source code, and zero bloated C++ desktop fr
   - API 33+ `10-bit HDR` dynamic range profile scanning (`DynamicRangeProfiles`)
   - Sensor orientation metadata (`SENSOR_ORIENTATION`) & safe `CameraCaptureSession` recording start
 
-### opencv / opencv — **CLEAN-ROOM KOTLIN CV ENGINE**
+### opencv / opencv — **ANDROID SDK INTEGRATED IN V13 BETA**
 - **Repository:** https://github.com/opencv/opencv
 - **License:** Apache-2.0
-- **Usage:** Native Kotlin clean-room implementation inside `CinemaVisionEngine.kt` (avoids +40–90 MB ABI bloat):
+- **Usage:** OpenCV Android 4.11.0 phase correlation in `OpenCvStabilizer.kt`, with bounded Kotlin fallback, plus existing Kotlin frame metrics in `CinemaVisionEngine.kt`. License: `app/src/main/assets/licenses/OpenCV-4.11.0-LICENSE.txt`:
   - 3×3 Laplacian variance focus/sharpness metric
   - 3×3 Sobel gradient edge magnitude
   - Coarse 8×8 block-matching optical flow (separates smooth camera pans from handheld shake)
@@ -70,7 +70,6 @@ Zero Python runtimes, zero GPL/AGPL source code, and zero bloated C++ desktop fr
 | Repository | License | Why NOT Bundled in ~25 MB Offline Android APK |
 |---|---|---|
 | **FFmpeg / FFmpeg** | LGPL-2.1+ / GPL-2.0+ (`libx264`) | Prebuilt `libx264` triggers GPL obligations + adds **30–70 MB** across ABIs + slower CPU encode than hardware `MediaCodec` + `Media3`. |
-| **opencv / opencv (native SDK)** | Apache-2.0 | Full `.so` SDK adds **40–90 MB** across ABIs. Clean-room Kotlin `CinemaVisionEngine.kt` covers all current frame metrics in <12 KB. |
 | **google-ai-edge / mediapipe** | Apache-2.0 | Bundling vision models adds **15–45 MB** + native libs. Deferred as optional opt-in future module. |
 | **JorenSix / TarsosDSP** | **GPL-3.0** | **Strong copyleft** incompatible with proprietary/private APK distribution. **NOT copied**. Replaced by independent `MusicBeatAnalyzer.kt`. |
 | **xiph / rnnoise** | BSD-3-Clause | Requires NDK C compilation + 48kHz-locked frame buffers; wind HPF + noise limiter run live in `AudioEnhancerProcessor.kt`. |

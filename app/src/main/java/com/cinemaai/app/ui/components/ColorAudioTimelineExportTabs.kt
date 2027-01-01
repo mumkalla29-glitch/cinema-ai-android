@@ -203,7 +203,12 @@ fun ColorAndAudioStudioTab(
                     onValueChange = { vm.setLutStrength(it) }
                 )
 
+                Button(onClick={vm.applyProfessionalEnhancement()},modifier=Modifier.fillMaxWidth()){
+                    Text("تحسين التصوير الاحترافي",fontWeight=FontWeight.Bold)
+                }
+                Text("تصحيح الألوان • تقليل التشويش • حدة لطيفة • تثبيت رقمي محدود",fontSize=10.sp,color=CinemaMuted)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    item { FilterChip(selected=settings.enableStabilize,onClick={vm.setEnableStabilize(!settings.enableStabilize)},label={Text("تثبيت رقمي",fontSize=11.sp)}) }
                     item { FilterChip(selected = settings.enableColorGrading, onClick = { vm.setEnableColorGrading(!settings.enableColorGrading) }, label = { Text("تلوين تلقائي", fontSize = 11.sp) }) }
                     item { FilterChip(selected = settings.enableFilmLook, onClick = { vm.setEnableFilmLook(!settings.enableFilmLook) }, label = { Text("تظليل وحبيبات الفيلم", fontSize = 11.sp) }) }
                     item { FilterChip(selected = settings.enableCinemaBars, onClick = { vm.setEnableCinemaBars(!settings.enableCinemaBars) }, label = { Text("أشرطة 2.35:1", fontSize = 11.sp) }) }
@@ -640,7 +645,7 @@ fun TimelineStudioTab(
             confirmButton = {
                 Button(onClick = {
                     vm.updateShotInTimeline(shot.shotIndex) { cur ->
-                        cur.copy(speed = speed, zoomEnd = zoomEnd, transitionKind = trans, userLockedTrim = true)
+                        cur.copy(speed = speed, speedRamp=emptyList(), zoomEnd = zoomEnd, transitionKind = trans, userLockedTrim = true)
                     }
                     editingShot = null
                 }, colors = ButtonDefaults.buttonColors(containerColor = CinemaAccent, contentColor = Color.Black)) {

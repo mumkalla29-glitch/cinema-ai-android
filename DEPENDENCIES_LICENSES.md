@@ -12,6 +12,7 @@
 | 6 | [parkmays/videohighlighter](https://github.com/parkmays/videohighlighter) | `eaff178fd25f` | **AGPL-3.0** | Requires Ollama desktop server | **REJECTED code copy** (AGPL + non-mobile) | NO (AGPL) | Zero code copied | Not integrated |
 
 ## Native Android Runtime Dependencies (`app/build.gradle.kts`)
+- OpenCV Android (org.opencv:opencv:4.11.0) — **Apache-2.0**; phase-correlation stabilization with a local fallback. Upstream license bundled in app assets. Android device test pending.
 - AndroidX Media3 (`media3-transformer`, `media3-effect`, `media3-exoplayer`, `media3-ui`, `media3-common`) `1.4.1` — **Apache-2.0**
 - AndroidX Compose / Material3 / Activity / Lifecycle / Core — **Apache-2.0**
 - AndroidX Security Crypto (`EncryptedSharedPreferences`) `1.1.0-alpha06` — **Apache-2.0**

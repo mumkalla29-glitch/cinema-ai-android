@@ -2,7 +2,7 @@ name: Build CINEMA AI Android APK
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, v13-director-improvements ]
   workflow_dispatch:
 
 permissions:
@@ -57,15 +57,15 @@ jobs:
           CINEMA_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           CINEMA_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          gradle assembleDebug --no-daemon --stacktrace
-          cp app/build/outputs/apk/debug/app-debug.apk CINEMA-AI-v12.2.0.apk
+          gradle :app:testDebugUnitTest :app:assembleDebug --no-daemon --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk CINEMA-AI-v13.0.0-beta1.apk
 
       - name: Verify APK Permanent Signing Certificate
         run: |
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
           APKSIGNER="$(find "${SDK_DIR}/build-tools" -name apksigner | sort -V | tail -n 1)"
           echo "Using apksigner: ${APKSIGNER}"
-          CERT_OUT="$("${APKSIGNER}" verify --print-certs CINEMA-AI-v12.2.0.apk)"
+          CERT_OUT="$("${APKSIGNER}" verify --print-certs CINEMA-AI-v13.0.0-beta1.apk)"
           echo "${CERT_OUT}"
           EXPECTED_SHA256="983eb2676c5ea023fa2f7e234223668c5ee85cf48449e29bff81f4a2e2f1156a"
           ACTUAL_SHA256="$(echo "${CERT_OUT}" | grep -i "certificate SHA-256 digest:" | awk '{print tolower($NF)}' | head -n 1)"
@@ -78,24 +78,23 @@ jobs:
           echo "VERIFIED: APK is signed with the permanent CINEMA AI Keystore ✓"
 
       - name: Publish Direct APK Release
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          RELEASE_NOTES="إصدار سينما AI ستوديو برو V12.2.0 (مكتبة الموسيقى الداخلية 19 مقطعًا + منتقي ملفات الهاتف الفعلي — تحديث مباشر فوق V12.1.0 بنفس المفتاح الدائم واسم الحزمة com.cinemaai.app): (1) إضافة 11 مقطوعة موسيقية ستيريو أصلية جديدة مرخّصة للاستخدام التجاري والشخصي بدون حقوق ليصبح الإجمالي 19 مقطوعة مدمجة تعمل أوفلاين بالكامل داخل 6 أقسام: زواجات (3)، طبيعة (3)، سفر (3)، حماسي (4)، هادئ (3)، وموسيقى تركية بمقامات حجاز ونهاوند وكرد (3)، (2) أزرار تصنيف عربية مع معاينة حقيقية واختيار ومفضلة، (3) بطاقة منفصلة لاختيار ملف صوت من ملفات الهاتف الفعلية عبر OpenDocument مع نسخ الملف إلى ذاكرة التطبيق الدائمة وفحصه عبر MediaMetadataRetriever ومعاينته بالصوت وإعادة مزامنة المونتاج تلقائيًا."
-          if gh release view v12.2.0 >/dev/null 2>&1; then
-            gh release upload v12.2.0 CINEMA-AI-v12.2.0.apk --clobber
-            gh release edit v12.2.0 --title "سينما AI ستوديو برو v12.2.0 — مكتبة الموسيقى التركية والعربية ومنتقي ملفات الهاتف" --notes "${RELEASE_NOTES}"
+          RELEASE_NOTES="V13 تجريبي: اختيار اللحظات، تدرّج السرعة، تحسين GPU وOpenCV وتصدير بلا تكرار للموسيقى. يحتاج اختبار الهاتف."
+          if gh release view v13.0.0-beta1 >/dev/null 2>&1; then
+            gh release upload v13.0.0-beta1 CINEMA-AI-v13.0.0-beta1.apk --clobber
+            gh release edit v13.0.0-beta1 --prerelease --title "CINEMA AI Studio V13 Beta 1" --notes "${RELEASE_NOTES}"
           else
-            gh release create v12.2.0 CINEMA-AI-v12.2.0.apk \
-              --title "سينما AI ستوديو برو v12.2.0 — مكتبة الموسيقى التركية والعربية ومنتقي ملفات الهاتف" \
-              --notes "${RELEASE_NOTES}"
+            gh release create v13.0.0-beta1 CINEMA-AI-v13.0.0-beta1.apk --prerelease --title "CINEMA AI Studio V13 Beta 1" --notes "${RELEASE_NOTES}"
           fi
 
       - name: Upload CINEMA AI APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: CINEMA-AI-debug-apk
-          path: CINEMA-AI-v12.2.0.apk
+          path: CINEMA-AI-v13.0.0-beta1.apk
           if-no-files-found: error
 
       - name: Cleanup Temporary Keystore

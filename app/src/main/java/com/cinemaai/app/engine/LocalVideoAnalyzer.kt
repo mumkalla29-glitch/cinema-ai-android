@@ -37,6 +37,7 @@ class LocalVideoAnalyzer {
         val foliageGreenRatio: Float,
         val compositionEnergy: Float,
         val faceCount: Int,
+        val faceProminence: Float,
         val faceCenterX: Float,
         val faceCenterY: Float,
         val signature: IntArray,
@@ -237,7 +238,7 @@ class LocalVideoAnalyzer {
         if (avgNoise > 24f) score -= 7
         if (duplicateOf != null && !isWeddingOrPeople) score -= 18
         if (sharpnessScore < 32 && !isWeddingOrPeople) score -= 14
-        score = score.coerceIn(18, 98)
+        score = (score*.55f+(bestWindow?.score?:score)*.45f).roundToInt().coerceIn(18,98)
 
         val recommendedTransition = when {
             camDir == "pan_left" || camDir == "pan_right" -> TransitionKind.WHIP_PAN.id
@@ -431,101 +432,17 @@ class LocalVideoAnalyzer {
         pacing: EditPacing,
         rawFrames: List<SampledFrame> = emptyList()
     ): List<HighlightWindow> {
-        val dur = clip.durationMs
-        if (dur <= 4200L || stats.size < 3) {
-            return listOf(
-                HighlightWindow(
-                    startMs = 0L,
-                    endMs = dur,
-                    score = 78,
-                    reasonAr = "مقطع قصير متكامل",
-                    motionPeakMs = dur / 2,
-                    slowMoWorthy = clip.fps >= 50
-                )
-            )
+        val dur=clip.durationMs
+        val boundaries=if(rawFrames.size>=3) ShotDetectionEngine.detectScenes(rawFrames,dur).drop(1).map{it.startMs} else emptyList()
+        val target=if(dur<=1400L)dur else minOf((pacing.maxClipSec*750f).toLong().coerceIn(1600L,3400L),(dur*.72f).toLong().coerceAtLeast(1200L))
+        val deltas=stats.mapIndexed{i,f->if(i==0)0f else signatureDiff(stats[i-1].signature,f.signature)}
+        val samples=stats.mapIndexed{i,f->MomentRanker.Sample(f.timestampMs,(100f-abs(f.avgLuma-128f)*.62f).coerceIn(0f,100f),(f.sharpness*2.7f).coerceIn(0f,100f),(f.detailRatio*65f+f.compositionEnergy*2f).coerceIn(0f,100f),f.faceProminence,deltas[i],(f.highlightClipPct+f.shadowCrushPct).coerceIn(0f,100f),if(i>1)abs(deltas[i]-deltas[i-1])else 0f)}
+        return MomentRanker.rank(samples,dur,target,boundaries).map{m->
+            val inside=stats.filter{it.timestampMs in m.startMs until m.endMs}
+            val subject=inside.maxByOrNull{it.faceProminence}
+            HighlightWindow(m.startMs,m.endMs,m.score,when{m.human>=12f->"لحظة بشرية واضحة";m.motion in 8f..35f->"حركة متوازنة";else->"نافذة واضحة بحسب التكوين والإضاءة"},m.peakMs,clip.fps>=50&&m.motion in 8f..35f,(m.motion*2.15f).coerceIn(0f,100f),m.human,
+                inside.map{it.avgLuma}.average().toFloat(),inside.map{it.warmBias}.average().toFloat(),inside.map{it.avgSat}.average().toFloat(),subject?.faceCenterX?:.5f,subject?.faceCenterY?:.5f)
         }
-        // Step A: Run real clean-room HSV+Adaptive ShotDetectionEngine (PySceneDetect BSD-3 algorithm)
-        val detectedScenes = if (rawFrames.size >= 3) {
-            ShotDetectionEngine.detectScenes(rawFrames, dur)
-        } else emptyList()
-
-        val windowLenMs = when {
-            dur >= 25_000L -> (pacing.maxClipSec * 1000f).toLong().coerceIn(2400L, 5200L)
-            dur >= 10_000L -> (pacing.maxClipSec * 1000f).toLong().coerceIn(2000L, (dur * 0.42f).toLong())
-            else -> (dur * 0.46f).toLong().coerceIn(1800L, 3800L)
-        }
-        val candidates = mutableListOf<HighlightWindow>()
-
-        // Prefer real detected scene segments first!
-        if (detectedScenes.size >= 2) {
-            for (seg in detectedScenes) {
-                if (seg.durationMs < 1300L) continue
-                val midMs = (seg.startMs + seg.endMs) / 2
-                val segFrames = stats.filter { it.timestampMs in seg.startMs..seg.endMs }.ifEmpty { stats }
-                val avgLumaQ = segFrames.map { (100f - abs(it.avgLuma - 128f) * 0.65f).coerceIn(20f, 100f) }.average().toFloat()
-                val avgSharpQ = segFrames.map { (it.sharpness * 2.6f).coerceIn(20f, 100f) }.average().toFloat()
-                val hasFace = segFrames.any { it.faceCount > 0 }
-                val sc = (avgLumaQ * 0.30f + avgSharpQ * 0.36f + (if (hasFace) 22f else 8f) + seg.cutScore.coerceAtMost(25f) * 0.5f).roundToInt().coerceIn(30, 99)
-                candidates.add(
-                    HighlightWindow(
-                        startMs = seg.startMs,
-                        endMs = seg.endMs,
-                        score = sc,
-                        reasonAr = if (hasFace) "مشهد مكتشف (HSV Adaptive) • وجوه وتفاعل" else seg.reasonAr,
-                        motionPeakMs = midMs,
-                        slowMoWorthy = clip.fps >= 50
-                    )
-                )
-            }
-        }
-
-        for (i in stats.indices) {
-            val f = stats[i]
-            val delta = if (i > 0) signatureDiff(stats[i - 1].signature, f.signature) else 12f
-            val sceneCut = i > 0 && delta >= 36f
-            val lumaQ = (100f - abs(f.avgLuma - 128f) * 0.65f).coerceIn(20f, 100f)
-            val sharpQ = (f.sharpness * 2.6f).coerceIn(20f, 100f)
-            val faceBonus = if (f.faceCount > 0) 20f else 0f
-            val cutBonus = if (sceneCut) 10f else 0f
-            val wScore = (lumaQ * 0.28f + sharpQ * 0.34f + delta.coerceAtMost(50f) * 0.65f + faceBonus + cutBonus).roundToInt().coerceIn(25, 99)
-
-            val half = windowLenMs / 2
-            val s = (f.timestampMs - half).coerceIn(0L, (dur - windowLenMs).coerceAtLeast(0L))
-            val e = (s + windowLenMs).coerceAtMost(dur)
-            if (e - s >= 1400L) {
-                val reason = when {
-                    f.faceCount > 0 -> "لقطة وجوه وتفاعل بشري"
-                    sceneCut -> "مشهد مختلف مكتشف تلقائيًا"
-                    delta >= 26f -> "ذروة حركة وحيوية"
-                    f.skyBlueRatio > 0.22f || f.foliageGreenRatio > 0.18f -> "لقطة تأسيسية طبيعية واسعة"
-                    else -> "لحظة واضحة ومتوازنة الإضاءة"
-                }
-                candidates.add(
-                    HighlightWindow(
-                        startMs = s,
-                        endMs = e,
-                        score = wScore,
-                        reasonAr = reason,
-                        motionPeakMs = f.timestampMs,
-                        slowMoWorthy = clip.fps >= 50 && delta >= 20f
-                    )
-                )
-            }
-        }
-        // Greedy NON-OVERLAPPING selection so every extracted window represents a genuinely distinct moment!
-        val minGapMs = (windowLenMs * 0.55f).toLong().coerceAtLeast(900L)
-        val picked = mutableListOf<HighlightWindow>()
-        for (cand in candidates.sortedByDescending { it.score }) {
-            val overlaps = picked.any { existing ->
-                val gap = maxOf(cand.startMs - existing.endMs, existing.startMs - cand.endMs)
-                gap < -400L || abs(cand.motionPeakMs - existing.motionPeakMs) < minGapMs
-            }
-            if (!overlaps) {
-                picked.add(cand)
-                if (picked.size >= 4) break
-            }
-        }
-        return picked.ifEmpty { candidates.sortedByDescending { it.score }.take(1) }
     }
 
     private fun analyzeFrame(frame: SampledFrame): FrameStats {
@@ -609,6 +526,7 @@ class LocalVideoAnalyzer {
 
         // Real built-in Android FaceDetector (zero ML download, runs offline in ~5ms!)
         var faceCount = 0
+        var faceProminence = 0f
         var faceX = 0.5f
         var faceY = 0.45f
         try {
@@ -632,6 +550,9 @@ class LocalVideoAnalyzer {
                             val face = faces[i]
                             if (face != null && face.confidence() >= 0.45f) {
                                 face.getMidPoint(mid)
+                                val centerPenalty=(1f-abs(mid.x/evenW-.5f)*.8f).coerceIn(.3f,1f)
+                                val sizeScore=(face.eyesDistance()/minOf(evenW,evenH)*8f).coerceIn(0f,1f)
+                                faceProminence=maxOf(faceProminence,face.confidence()*centerPenalty*sizeScore*100f)
                                 sumX += (mid.x / evenW)
                                 sumY += (mid.y / evenH)
                                 valid++
@@ -679,6 +600,7 @@ class LocalVideoAnalyzer {
             foliageGreenRatio = (foliageCount.toFloat() / div),
             compositionEnergy = (centerEdgeSum / div).toFloat(),
             faceCount = faceCount,
+            faceProminence = faceProminence,
             faceCenterX = faceX,
             faceCenterY = faceY,
             signature = sig,

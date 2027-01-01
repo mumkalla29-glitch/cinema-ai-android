@@ -664,12 +664,13 @@ object HollywoodAiDirectorEngine {
             val wins = analysisMap[clip.id]?.highlightWindows.orEmpty()
             val maxSub = when {
                 !enableMultiShot || clip.durationMs < splitMinMs -> 1
-                clip.durationMs >= 20_000L && effectivePacing == EditPacing.DYNAMIC -> 3
+                clip.durationMs >= 20_000L -> 3
                 clip.durationMs >= 14_000L || clip.id in heroIds -> 2
                 else -> 2
             }
             if (wins.size >= 2 && maxSub >= 2) {
-                val chosen = wins.sortedByDescending { it.score }.take(maxSub)
+                val ranked = wins.sortedByDescending { it.score }
+                val chosen=ranked.filter{it.score>=maxOf(38,ranked.first().score-22)}.take(maxSub)
                     .sortedBy { it.startMs }
                 chosen.forEachIndexed { idx, w ->
                     result.add(SubShotItem(clip, idx + 1, w))
@@ -729,9 +730,9 @@ object HollywoodAiDirectorEngine {
                 subShotIndex = sub.subShotIndex,
                 window = sub.window,
                 intrinsicKey = SceneFitScorer.buildIntrinsicKey(sub.clip, sub.subShotIndex, sub.window?.startMs ?: 0L),
-                motionEnergy01 = ((a?.motionScore ?: 40) / 100f).coerceIn(0.05f, 1f),
+                motionEnergy01 = ((sub.window?.motionEnergy ?: (a?.motionScore ?: 40).toFloat()) / 100f).coerceIn(0.05f, 1f),
                 quality01 = baseQ.coerceIn(0.1f, 1f),
-                emotion01 = ((iq?.emotionalValue ?: 55) / 100f).coerceIn(0.1f, 1f),
+                emotion01 = ((sub.window?.let{40f+it.humanProminence*.6f} ?: (iq?.emotionalValue?:55).toFloat())/100f).coerceIn(0.1f, 1f),
                 isWide = a?.shotTypeAr?.contains("واسعة") == true,
                 isWarm = (a?.warmBias ?: 0f) >= 10f,
                 isHero = sub.clip.id in heroIds && sub.subShotIndex == 1
@@ -871,7 +872,7 @@ object HollywoodAiDirectorEngine {
 
             // Fix #6: Strict FPS-aware slow motion ONLY on worthy peaks / Hero shots!
             val slowMoWorthy = isHero || arcPoint.beat == EmotionalBeat.CLIMAX || arcPoint.beat == EmotionalBeat.EMOTIONAL_END || (a?.faceCount ?: 0) > 0 || (sub.window?.slowMoWorthy == true)
-            val (speed, speedLabel) = if (!settings.enableSpeedEffects) {
+            val (constantSpeed, constantSpeedLabel) = if (!settings.enableSpeedEffects) {
                 1.0f to "سرعة طبيعية"
             } else when {
                 clip.fps >= 60 && slowMoWorthy -> 0.55f to "حركة بطيئة فائقة السلاسة 0.55× (${clip.fps}fps)"
@@ -881,6 +882,10 @@ object HollywoodAiDirectorEngine {
                 else -> 1.0f to "سرعة طبيعية (الأفضل لسلاسة ${clip.fps}fps)"
             }
 
+            val localMotion=sub.window?.motionEnergy ?: (a?.motionScore?:0).toFloat()
+            val ramp=if(settings.enableSpeedEffects && a?.hasDialogueLikely!=true && (arcPoint.beat==EmotionalBeat.EXCITEMENT||arcPoint.beat==EmotionalBeat.CLIMAX||(idx%3==1&&effectivePacing==EditPacing.DYNAMIC))) SpeedRampMath.create(clip.fps,localMotion,trimEnd-trimStart) else emptyList()
+            val speed=if(ramp.isEmpty())constantSpeed else SpeedRampMath.effectiveSpeed(ramp)
+            val speedLabel=if(ramp.isEmpty())constantSpeedLabel else "تدرّج سرعة: عادي ← سريع ← بطيء ← عادي"
             // Beat-sync snap accounting for ACTUAL speed-adjusted effectiveDurationMs!
             var beatSynced = false
             if (settings.enableBeatSync && beats.isNotEmpty() && winSpan >= 1600L) {
@@ -916,14 +921,17 @@ object HollywoodAiDirectorEngine {
             val camMeta = clip.cameraMeta
             val hasBakedCameraLut = camMeta != null && camMeta.lutEnabled && camMeta.lutMode == CameraLutMode.RECORD_WITH_LUT
             val matchGain = if (hasBakedCameraLut) 1.25f else 1.0f
+            val localBrightness=sub.window?.localBrightness?.takeIf{it>=0f}?: (a?.avgBrightness?:128).toFloat()
+            val localWarm=sub.window?.localWarmBias?:a?.warmBias?:0f
+            val localSat=sub.window?.localSaturation?.takeIf{it>=0f}?: (a?.avgSaturation?:44).toFloat()
             val expOffset = if (settings.enableColorGrading) {
-                (((medianLuma - (a?.avgBrightness ?: 128)) / 300f) * matchGain).coerceIn(-0.20f, 0.20f)
+                (((medianLuma - localBrightness) / 300f) * matchGain).coerceIn(-0.20f, 0.20f)
             } else 0f
             val wbOffset = if (settings.enableColorGrading) {
-                (((medianWarm - (a?.warmBias ?: 6f)) / 240f) * matchGain).coerceIn(-0.14f, 0.14f)
+                (((medianWarm - localWarm) / 240f) * matchGain).coerceIn(-0.14f, 0.14f)
             } else 0f
             val satTrim = if (settings.enableColorGrading) {
-                (((medianSat - (a?.avgSaturation ?: 44)) / 180f) * matchGain).coerceIn(-0.22f, 0.22f)
+                (((medianSat - localSat) / 180f) * matchGain).coerceIn(-0.22f, 0.22f)
             } else 0f
             val conTrim = if (settings.enableColorGrading) {
                 (((medianContrast - (a?.avgContrast ?: 1.0f)) * 0.45f) * matchGain).coerceIn(-0.16f, 0.16f)
@@ -1014,15 +1022,16 @@ object HollywoodAiDirectorEngine {
                     else -> StoryRole.BUILD
                 },
                 selectionReasonAr = sub.window?.reasonAr ?: a?.selectionReasonAr ?: "لقطة مختارة لخدمة القصة",
-                focusX = a?.faceCenterX ?: 0.5f,
-                focusY = a?.faceCenterY ?: 0.45f,
+                focusX = sub.window?.localFocusX ?: a?.faceCenterX ?: 0.5f,
+                focusY = sub.window?.localFocusY ?: a?.faceCenterY ?: 0.45f,
                 panX = motionSpec.panX,
                 panY = motionSpec.panY,
                 whiteBalanceTemp = wbOffset,
-                denoiseStrength = if (settings.enableDenoise || (a?.noiseScore ?: 0) >= 48) 0.32f else 0f,
+                denoiseStrength = if(settings.enableDenoise) (if(localBrightness<90f) .42f else .22f) else 0f,
                 sharpenStrength = if (settings.enableSharpen) 0.20f else 0f,
                 protectSkinTones = (a?.faceCount ?: 0) > 0 || (a?.skinToneRatio ?: 0f) > 0.10f || settings.productionMode == ProductionMode.WEDDING_EVENTS,
                 speedRampLabelAr = speedLabel,
+                speedRamp = ramp,
                 transitionDurationMs = transDur,
                 beatSynced = beatSynced,
                 lutStrength = settings.lutStrength,
@@ -1244,7 +1253,7 @@ object HollywoodAiDirectorEngine {
                 val src = clips.firstOrNull { it.id == d.clipId }
                 if (src != null && src.fps < 48 && d.speed < 0.80f) {
                     fixes.add("تحسين سلاسة #${d.shotIndex} (${src.fps}fps)")
-                    d.copy(speed = 1.0f, speedRampLabelAr = "سرعة طبيعية لمنع التقطيع")
+                    d.copy(speed = 1.0f, speedRamp = emptyList(), speedRampLabelAr = "سرعة طبيعية لمنع التقطيع")
                 } else d
             }
 

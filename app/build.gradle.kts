@@ -12,8 +12,8 @@ android {
         applicationId = "com.cinemaai.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 14
-        versionName = "12.2.0"
+        versionCode = 15
+        versionName = "13.0.0-beta1"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -83,6 +83,8 @@ android {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
+    implementation("org.opencv:opencv:4.11.0")
     val composeBom = platform("androidx.compose:compose-bom:2024.09.02")
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")

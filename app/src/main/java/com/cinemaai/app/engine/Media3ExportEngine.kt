@@ -10,13 +10,17 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.SonicAudioProcessor
+import androidx.media3.common.audio.SpeedProvider
+import androidx.media3.common.audio.SpeedChangingAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Presentation
+import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.SpeedChangeEffect
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
@@ -60,8 +64,8 @@ class Media3ExportEngine(private val context: Context) {
         if (tempOutFile.exists()) tempOutFile.delete()
 
         // Scale down dimensions for blazing-fast Proxy Preview
-        val outW = if (proxyMode) ((plan.targetWidth * 480) / maxOf(plan.targetWidth, plan.targetHeight)).coerceAtLeast(320).let { (it / 2) * 2 } else plan.targetWidth
-        val outH = if (proxyMode) ((plan.targetHeight * 480) / maxOf(plan.targetWidth, plan.targetHeight)).coerceAtLeast(320).let { (it / 2) * 2 } else plan.targetHeight
+        val outW = if (proxyMode) ((plan.targetWidth * 480) / maxOf(plan.targetWidth, plan.targetHeight)).coerceAtLeast(2).let { (it / 2) * 2 } else plan.targetWidth
+        val outH = if (proxyMode) ((plan.targetHeight * 480) / maxOf(plan.targetWidth, plan.targetHeight)).coerceAtLeast(2).let { (it / 2) * 2 } else plan.targetHeight
 
         // V9.0 FIX #1: ALWAYS load a real 3D .cube LUT for color grading (custom OR matching bundled asset LUT!)
         val effectiveLutRef: String? = when {
@@ -76,6 +80,7 @@ class Media3ExportEngine(private val context: Context) {
 
         // V9.0 FIX #2: Materialize bundled res/raw music to a real cache File so Media3 Transformer extracts reliably!
         val musicUri = resolveMusicUri(plan)
+        if(plan.musicTrack!=BuiltinMusicTrack.NONE && plan.musicVolume>.02f) require(musicUri!=null){"الموسيقى غير متوفرة؛ اختر ملفًا صالحًا."}
         val hasMusic = musicUri != null && plan.musicVolume > 0.02f
         val totalMs = plan.totalDurationMs.coerceAtLeast(1000L)
 
@@ -111,8 +116,28 @@ class Media3ExportEngine(private val context: Context) {
         var mutedCount = 0
         var keptDialogueCount = 0
 
+        val stabilization = if(plan.enableStabilizeHint) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            plan.clips.map { d ->
+                val clip=clips.firstOrNull{it.id==d.clipId}
+                val span=d.trimEndMs-d.trimStartMs
+                if(clip==null||span<900L)emptyList()
+                else {
+                    val count=(span/110L).toInt().coerceIn(8,40)
+                    val frames=inspector.sampleFramesForAnalysis(Uri.parse(clip.uriString),span,count,128,d.trimStartMs)
+                    try {
+                        val gray=frames.map{f->
+                            val small=Bitmap.createScaledBitmap(f.bitmap,64,64,true)
+                            val pixels=IntArray(4096);small.getPixels(pixels,0,64,0,0,64,64)
+                            if(small!==f.bitmap)small.recycle()
+                            TranslationStabilizer.GrayFrame(pixels.map{c->(android.graphics.Color.red(c)*77+android.graphics.Color.green(c)*150+android.graphics.Color.blue(c)*29) shr 8}.toIntArray(),64,64)
+                        }
+                        if(frames.size!=count)emptyList() else OpenCvStabilizer.smooth(gray).map{c->c.copy(position=SpeedRampMath.outputFraction((c.position*(count-1)+.5f)/count,d.speedRamp))}
+                    }finally{frames.forEach{it.bitmap.recycle()}}
+                }
+            }
+        } else List(plan.clips.size){emptyList<TranslationStabilizer.Correction>()}
         val videoItems = plan.clips.mapIndexed { idx, decision ->
-            val clip = clips.firstOrNull { it.id == decision.clipId } ?: clips.first()
+            val clip = clips.firstOrNull { it.id == decision.clipId } ?: error("مصدر اللقطة غير موجود؛ أعد تحليل المشروع.")
             val clipUri = Uri.parse(clip.uriString)
             val isFirst = idx == 0
             val isLast = idx == plan.clips.lastIndex
@@ -141,13 +166,28 @@ class Media3ExportEngine(private val context: Context) {
 
             val audioProcessors = mutableListOf<AudioProcessor>()
             val speed = decision.speed.coerceIn(0.5f, 2.0f)
-            if (kotlin.math.abs(speed - 1.0f) >= 0.04f) {
+            if (decision.speedRamp.isNotEmpty()) {
+                val values=decision.speedRamp
+                val spanUs=((decision.trimEndMs-decision.trimStartMs)*1000L).coerceAtLeast(values.size.toLong())
+                val provider=object:SpeedProvider{
+                    override fun getSpeed(timeUs:Long)=values[((timeUs.coerceAtLeast(0L)*values.size)/spanUs).toInt().coerceIn(0,values.lastIndex)]
+                    override fun getNextSpeedChangeTimeUs(timeUs:Long):Long{
+                        for(i in 1 until values.size){val boundary=(spanUs*i+values.size-1)/values.size;if(boundary>timeUs)return boundary}
+                        return C.TIME_UNSET
+                    }
+                }
+                videoEffects.add(SpeedChangeEffect(provider))
+                if(anyKeptOriginalAudio && clip.hasAudio) audioProcessors.add(SpeedChangingAudioProcessor(provider))
+            } else if (kotlin.math.abs(speed - 1.0f) >= 0.001f) {
                 videoEffects.add(SpeedChangeEffect(speed))
-                if (!shouldMuteThisClip && clip.hasAudio) {
+                if (anyKeptOriginalAudio && clip.hasAudio) {
                     audioProcessors.add(SonicAudioProcessor().apply { setSpeed(speed) })
                 }
             }
 
+            if (clip.fps * maxOf(speed, decision.speedRamp.maxOrNull() ?: speed) > plan.targetFps + 0.5f) {
+                videoEffects.add(FrameDropEffect.createDefaultFrameDropEffect(plan.targetFps.toFloat()))
+            }
             val shotOverlay = when {
                 isFirst && introOverlayBmp != null -> introOverlayBmp
                 isLast && outroOverlayBmp != null -> outroOverlayBmp
@@ -197,6 +237,8 @@ class Media3ExportEngine(private val context: Context) {
                     lutStrength = effectiveClipLutStrength,
                     protectSkinTones = decision.protectSkinTones,
                     sharpenStrength = decision.sharpenStrength,
+                    denoiseStrength = decision.denoiseStrength,
+                    stabilization = stabilization[idx],
                     enableFilmLook = plan.enableFilmLook,
                     enableCinemaBars = plan.enableCinemaBars,
                     customLutAtlas = clipLutBitmap,
@@ -262,71 +304,17 @@ class Media3ExportEngine(private val context: Context) {
             val globalEnv = buildGlobalMusicEnvelope(baseEnv, totalMs, silenceAtMs, dialogueWindows)
 
             // When ambient noise is muted, let music play boldly at full requested level!
-            val musicGain = plan.musicVolume.coerceIn(0.10f, 1f)
-            val realTrackMs = queryAudioDurationMs(musicUri).takeIf { it > 2000L } ?: 24_000L
-            val chunkMs = (realTrackMs - 120L).coerceAtLeast(3_000L)
-            val loops = if (totalMs <= realTrackMs) 1 else ((totalMs + chunkMs - 1L) / chunkMs).toInt().coerceAtLeast(1)
-            musicAuditStr = "${plan.musicTitle ?: plan.musicTrack.labelAr} (${realTrackMs / 1000}ث • URI=${musicUri.scheme} • حلقات=$loops • مستوى=${(musicGain * 100).toInt()}% • نوافذ Ducking=${dialogueWindows.size})"
+            val musicGain=plan.musicVolume.coerceIn(0f,1f)
+            val realTrackMs=queryAudioDurationMs(musicUri)
+            require(realTrackMs>0L){"تعذّر قراءة مدة الموسيقى المختارة."}
+            val musicMs=minOf(totalMs,realTrackMs)
+            musicAuditStr="${plan.musicTitle ?: plan.musicTrack.labelAr} • بدون تكرار"
+            if(musicMs<totalMs)musicAuditStr+=" • المسار أقصر من الفيلم؛ ينتهي تدريجيًا"
+            val mItem=MediaItem.Builder().setUri(musicUri).setClippingConfiguration(
+                MediaItem.ClippingConfiguration.Builder().setStartPositionMs(0L).setEndPositionMs(musicMs).build()).build()
+            val mProc=AudioEnhancerProcessor(baseGain=musicGain,totalDurationMs=musicMs,fadeInMs=450L,fadeOutMs=minOf(1400L,musicMs/3),enableSoftLimiter=true,gainEnvelopePoints=sliceEnvelope(globalEnv,0f,musicMs.toFloat()/totalMs))
+            sequences.add(EditedMediaItemSequence(listOf(EditedMediaItem.Builder(mItem).setRemoveVideo(true).setEffects(Effects(listOf(mProc),emptyList())).build())))
 
-            if (totalMs <= realTrackMs) {
-                val mItem = MediaItem.Builder()
-                    .setUri(musicUri)
-                    .setClippingConfiguration(
-                        MediaItem.ClippingConfiguration.Builder()
-                            .setStartPositionMs(0L)
-                            .setEndPositionMs(totalMs)
-                            .build()
-                    )
-                    .build()
-                val mProc = AudioEnhancerProcessor(
-                    baseGain = musicGain,
-                    totalDurationMs = totalMs,
-                    fadeInMs = 450L,
-                    fadeOutMs = 1400L,
-                    enableSoftLimiter = true,
-                    gainEnvelopePoints = globalEnv
-                )
-                sequences.add(
-                    EditedMediaItemSequence(
-                        listOf(
-                            EditedMediaItem.Builder(mItem)
-                                .setRemoveVideo(true)
-                                .setEffects(Effects(listOf(mProc), emptyList()))
-                                .build()
-                        )
-                    )
-                )
-            } else {
-                val list = (0 until loops).mapIndexed { i, _ ->
-                    val segStartMs = i * chunkMs
-                    val segMs = if (i == loops - 1) (totalMs - segStartMs).coerceAtLeast(800L) else chunkMs
-                    val r0 = (segStartMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
-                    val r1 = ((segStartMs + segMs).toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
-                    val segEnv = sliceEnvelope(globalEnv, r0, r1)
-                    val segItem = MediaItem.Builder()
-                        .setUri(musicUri)
-                        .setClippingConfiguration(
-                            MediaItem.ClippingConfiguration.Builder()
-                                .setStartPositionMs(0L)
-                                .setEndPositionMs(segMs)
-                                .build()
-                        )
-                        .build()
-                    val segProc = AudioEnhancerProcessor(
-                        baseGain = musicGain,
-                        totalDurationMs = segMs,
-                        fadeInMs = if (i == 0) 450L else 120L,
-                        fadeOutMs = if (i == loops - 1) 1400L else 120L,
-                        enableSoftLimiter = true,
-                        gainEnvelopePoints = segEnv
-                    )
-                    EditedMediaItem.Builder(segItem)
-                        .setRemoveVideo(true)
-                        .setEffects(Effects(listOf(segProc), emptyList()))
-                        .build()
-                }
-                sequences.add(EditedMediaItemSequence(list))
-            }
         }
         auditLines.add("الموسيقى: $musicAuditStr")
 
@@ -431,6 +419,7 @@ class Media3ExportEngine(private val context: Context) {
         val verification = verifyExportedMp4(
             file = tempOutFile,
             expectedMs = totalMs,
+            expectedWidth = outW, expectedHeight = outH, targetFps = plan.targetFps,
             expectAudio = hasMusic || anyKeptOriginalAudio,
             inspector = inspector,
             rawAvgLuma = rawAvgLuma,
@@ -443,6 +432,7 @@ class Media3ExportEngine(private val context: Context) {
             auditLines = auditLines
         )
 
+        check(verification.verified){verification.summaryAr}
         val resultUriString: String
         val finalSize = tempOutFile.length()
         if (proxyMode) {
@@ -511,9 +501,21 @@ class Media3ExportEngine(private val context: Context) {
         }
     }
 
+    private fun measureVideoFps(file:File):Float {
+        val extractor=android.media.MediaExtractor()
+        return try{
+            extractor.setDataSource(file.absolutePath)
+            val track=(0 until extractor.trackCount).firstOrNull{extractor.getTrackFormat(it).getString(android.media.MediaFormat.KEY_MIME)?.startsWith("video/")==true}?:return -1f
+            extractor.selectTrack(track);var count=0L;var first=Long.MAX_VALUE;var last=Long.MIN_VALUE
+            while(extractor.sampleTime>=0L){val t=extractor.sampleTime;first=minOf(first,t);last=maxOf(last,t);count++;if(!extractor.advance())break}
+            if(count>1&&last>first)((count-1)*1_000_000.0/(last-first)).toFloat()else -1f
+        }catch(_:Exception){-1f}finally{extractor.release()}
+    }
+
     private fun verifyExportedMp4(
         file: File,
         expectedMs: Long,
+        expectedWidth: Int, expectedHeight: Int, targetFps: Int,
         expectAudio: Boolean,
         inspector: com.cinemaai.app.data.LocalMediaInspector,
         rawAvgLuma: Float,
@@ -529,8 +531,14 @@ class Media3ExportEngine(private val context: Context) {
         return try {
             mmr.setDataSource(file.absolutePath)
             val actualMs = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            val actualW = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
-            val actualH = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val storedW = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val storedH = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val rotation=mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull()?:0
+            val swap=kotlin.math.abs(rotation%180)==90
+            val actualW=if(swap)storedH else storedW
+            val actualH=if(swap)storedW else storedH
+            val actualFps=measureVideoFps(file)
+            val fpsNote=if(actualFps>0) " • FPS فعلي ${"%.1f".format(actualFps)} (هدف $targetFps)" else " • FPS غير متحقق"
             val hasAudio = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes"
             val delta = kotlin.math.abs(actualMs - expectedMs)
 
@@ -561,7 +569,7 @@ class Media3ExportEngine(private val context: Context) {
             } else Triple(-1f, -1f, -1f)
             val audioContinuousOk = rmsStart >= 0.008f && rmsMid >= 0.008f && rmsEnd >= 0.008f
 
-            val ok = file.exists() && file.length() > 1024L && actualMs > 0L && actualW > 0 && delta <= 2200L && (!expectAudio || hasAudio)
+            val ok = file.exists() && file.length() > 1024L && actualMs > 0L && actualW == expectedWidth && actualH == expectedHeight && delta <= maxOf(350L,expectedMs/25) && (!expectAudio || hasAudio)
             val deltaNote = if (colorDelta >= 0f) {
                 " • فرق التلوين الفعلي: ΔLuma ${"%.1f".format(expLuma - rawAvgLuma)}, ΔSat ${"%.1f".format(expSat - rawAvgSat)}"
             } else ""
@@ -572,7 +580,7 @@ class Media3ExportEngine(private val context: Context) {
             auditLines.add("التحقق النهائي: المدة الفعلية=${actualMs}ms (متوقع=${expectedMs}ms) | الدقة=${actualW}×${actualH} | صوت=${hasAudio} | $origNote$rmsNote$deltaNote")
 
             val summary = if (ok) {
-                "تم التحقق ✓ (${actualMs / 1000}ث • ${actualW}×${actualH} • $origNote$rmsNote$deltaNote)"
+                "تم التحقق ✓ (${actualMs / 1000}ث • ${actualW}×${actualH} • $origNote$rmsNote$deltaNote$fpsNote)"
             } else {
                 "تنبيه تحقق: المدة الفعلية ${actualMs / 1000}ث مقابل ${expectedMs / 1000}ث (صوت: ${if (hasAudio) "موجود" else "غير موجود"})$deltaNote"
             }
@@ -599,7 +607,7 @@ class Media3ExportEngine(private val context: Context) {
                 exportAudioRmsStart = rmsStart,
                 exportAudioRmsMid = rmsMid,
                 exportAudioRmsEnd = rmsEnd,
-                exportAudioContinuousVerified = audioContinuousOk
+                exportAudioContinuousVerified = audioContinuousOk, actualFps=actualFps, targetFps=targetFps
             )
         } catch (e: Exception) {
             auditLines.add("خطأ تحقق: ${e.message}")

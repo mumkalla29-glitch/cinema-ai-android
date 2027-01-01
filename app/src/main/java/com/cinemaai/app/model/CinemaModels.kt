@@ -449,7 +449,14 @@ data class HighlightWindow(
     val score: Int,
     val reasonAr: String,
     val motionPeakMs: Long,
-    val slowMoWorthy: Boolean
+    val slowMoWorthy: Boolean,
+    val motionEnergy: Float = 0f,
+    val humanProminence: Float = 0f,
+    val localBrightness: Float = -1f,
+    val localWarmBias: Float = 0f,
+    val localSaturation: Float = -1f,
+    val localFocusX: Float = 0.5f,
+    val localFocusY: Float = 0.5f
 )
 
 data class ClipItem(
@@ -628,7 +635,8 @@ data class ClipEditDecision(
     val outgoingTransitionDurationMs: Long = 0L,
     val originalAudioMuted: Boolean = true,
     val originalAudioGain: Float = 0f,
-    val originalAudioReasonAr: String = "مكتوم تلقائيًا لإبراز الموسيقى السينمائية"
+    val originalAudioReasonAr: String = "مكتوم تلقائيًا لإبراز الموسيقى السينمائية",
+    val speedRamp: List<Float> = emptyList()
 ) {
     val effectiveDurationMs: Long
         get() = ((trimEndMs - trimStartMs) / speed.coerceAtLeast(0.45f)).toLong().coerceAtLeast(450L)
@@ -816,7 +824,7 @@ data class ProjectSettings(
     val enableFilmLook: Boolean = true,
     val enableCinemaBars: Boolean = false,
     val enableStabilize: Boolean = true,
-    val enableDenoise: Boolean = false,
+    val enableDenoise: Boolean = true,
     val enableSharpen: Boolean = true,
     val allowGeminiAnalysis: Boolean = false,
     val customPromptAr: String = "",
@@ -879,7 +887,9 @@ data class ExportVerificationReport(
     val exportAudioRmsStart: Float = -1f,
     val exportAudioRmsMid: Float = -1f,
     val exportAudioRmsEnd: Float = -1f,
-    val exportAudioContinuousVerified: Boolean = false
+    val exportAudioContinuousVerified: Boolean = false,
+    val actualFps: Float = -1f,
+    val targetFps: Int = 0
 )
 
 data class ExportResult(

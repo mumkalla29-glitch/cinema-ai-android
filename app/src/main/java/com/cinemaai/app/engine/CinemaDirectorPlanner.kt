@@ -613,7 +613,7 @@ object CinemaDirectorPlanner {
             val src = rawClips.firstOrNull { it.id == d.clipId }
             var next = d
             if (src != null && next.speed < 0.72f && src.fps < 48) {
-                next = next.copy(speed = 0.84f, speedRampLabelAr = "تبطيء ناعم آمن")
+                next = next.copy(speed = 0.84f, speedRamp=emptyList(), speedRampLabelAr = "تبطيء ناعم آمن")
             }
             if (next.effectiveDurationMs > 9500L) {
                 val maxSourceMs = (8500f * next.speed).toLong()
@@ -934,6 +934,7 @@ object CinemaDirectorPlanner {
                         put("trimEndMs", c.trimEndMs)
                         put("effectiveDurationMs", c.effectiveDurationMs)
                         put("speed", c.speed)
+                        put("speedRamp", JSONArray(c.speedRamp))
                         put("styleId", c.styleId)
                         put("exposureOffset", c.exposureOffset)
                         put("whiteBalanceTemp", c.whiteBalanceTemp)

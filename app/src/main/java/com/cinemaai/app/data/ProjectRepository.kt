@@ -277,7 +277,7 @@ class ProjectRepository(context: Context) {
                 enableFilmLook = o.optBoolean("enableFilmLook", true),
                 enableCinemaBars = o.optBoolean("enableCinemaBars", false),
                 enableStabilize = o.optBoolean("enableStabilize", true),
-                enableDenoise = o.optBoolean("enableDenoise", false),
+                enableDenoise = o.optBoolean("enableDenoise", true),
                 enableSharpen = o.optBoolean("enableSharpen", true),
                 allowGeminiAnalysis = o.optBoolean("allowGeminiAnalysis", false),
                 customPromptAr = o.optString("customPromptAr", ""),

@@ -48,6 +48,8 @@ class CinematicShaderEffect(
     private val lutStrength: Float = 0.85f,
     private val protectSkinTones: Boolean = false,
     private val sharpenStrength: Float = 0.16f,
+    private val denoiseStrength: Float = 0f,
+    private val stabilization: List<TranslationStabilizer.Correction> = emptyList(),
     private val enableFilmLook: Boolean = true,
     private val enableCinemaBars: Boolean = false,
     private val customLutAtlas: Bitmap? = null,
@@ -89,6 +91,8 @@ class CinematicShaderEffect(
             lutStrength = lutStrength.coerceIn(0f, 1f),
             protectSkinTones = protectSkinTones,
             sharpenStrength = sharpenStrength.coerceIn(0f, 0.5f),
+            denoiseStrength = denoiseStrength.coerceIn(0f,0.65f),
+            stabilization = stabilization,
             enableFilmLook = enableFilmLook,
             enableCinemaBars = enableCinemaBars,
             customLutAtlas = customLutAtlas,
@@ -132,6 +136,8 @@ private class CinematicShaderProgramV3(
     private val lutStrength: Float,
     private val protectSkinTones: Boolean,
     private val sharpenStrength: Float,
+    private val denoiseStrength: Float,
+    private val stabilization: List<TranslationStabilizer.Correction>,
     private val enableFilmLook: Boolean,
     private val enableCinemaBars: Boolean,
     private val customLutAtlas: Bitmap?,
@@ -406,6 +412,14 @@ private class CinematicShaderProgramV3(
             program.setFloatUniform("uZoom", currentZoom.coerceIn(1.0f, 1.50f))
             program.setFloatsUniform("uFocus", floatArrayOf(focusX.coerceIn(0.2f, 0.8f), (1f - focusY).coerceIn(0.2f, 0.8f)))
             program.setFloatsUniform("uPan", floatArrayOf(shiftX, shiftY))
+            val next=stabilization.indexOfFirst{it.position>=progress}
+            val right=if(next<0)stabilization.lastOrNull()else stabilization[next]
+            val left=if(next<=0)right else stabilization[next-1]
+            val fraction=if(left==null||right==null||right.position<=left.position)0f else ((progress-left.position)/(right.position-left.position)).coerceIn(0f,1f)
+            val sx=if(left!=null&&right!=null)left.x+(right.x-left.x)*fraction else 0f
+            val sy=if(left!=null&&right!=null)left.y+(right.y-left.y)*fraction else 0f
+            program.setFloatsUniform("uStabilize",floatArrayOf(sx,-sy))
+            program.setFloatUniform("uStabilizeZoom",if(stabilization.isEmpty())1f else 1.075f)
             program.setFloatsUniform("uTexel", floatArrayOf(texelW, texelH))
             program.setFloatUniform("uExposure", exposureOffset.coerceIn(-0.24f, 0.24f))
             program.setFloatUniform("uWbTemp", whiteBalanceTemp.coerceIn(-0.22f, 0.22f))
@@ -427,6 +441,7 @@ private class CinematicShaderProgramV3(
             program.setFloatUniform("uLutStrength", lutStrength)
             program.setFloatUniform("uProtectSkin", if (protectSkinTones) 1.0f else 0.0f)
             program.setFloatUniform("uSharpen", sharpenStrength)
+            program.setFloatUniform("uDenoise", denoiseStrength)
             program.setFloatUniform("uVignette", if (enableFilmLook) 1.0f else 0.0f)
             program.setFloatUniform("uGrain", if (enableFilmLook) 0.028f else 0.0f)
             program.setFloatUniform("uFade", fadeMul.coerceIn(0f, 1f))
@@ -486,6 +501,8 @@ private class CinematicShaderProgramV3(
             uniform float uZoom;
             uniform vec2 uFocus;
             uniform vec2 uPan;
+            uniform vec2 uStabilize;
+            uniform float uStabilizeZoom;
             uniform vec2 uTexel;
             uniform float uExposure;
             uniform float uWbTemp;
@@ -500,6 +517,7 @@ private class CinematicShaderProgramV3(
             uniform float uLutStrength;
             uniform float uProtectSkin;
             uniform float uSharpen;
+            uniform float uDenoise;
             uniform float uVignette;
             uniform float uGrain;
             uniform float uHalation;
@@ -548,6 +566,7 @@ private class CinematicShaderProgramV3(
             void main() {
                 // Face-safe smooth Ken Burns zoom & virtual pan
                 vec2 uv = (vTexSamplingCoord - uFocus) / uZoom + uFocus + uPan;
+                uv = (uv - vec2(0.5)) / uStabilizeZoom + vec2(0.5) + uStabilize;
                 uv = clamp(uv, vec2(0.002), vec2(0.998));
 
                 // Sample frame with optional Whip Pan directional blur
@@ -563,6 +582,15 @@ private class CinematicShaderProgramV3(
                     col = texture2D(uTexSampler, uv).rgb;
                 }
 
+                if (uDenoise > 0.01 && uWhipBlur <= 0.001) {
+                    vec3 a=texture2D(uTexSampler,clamp(uv+vec2(uTexel.x,0.0),0.001,0.999)).rgb;
+                    vec3 b=texture2D(uTexSampler,clamp(uv-vec2(uTexel.x,0.0),0.001,0.999)).rgb;
+                    vec3 c=texture2D(uTexSampler,clamp(uv+vec2(0.0,uTexel.y),0.001,0.999)).rgb;
+                    vec3 d=texture2D(uTexSampler,clamp(uv-vec2(0.0,uTexel.y),0.001,0.999)).rgb;
+                    float wa=1.0-smoothstep(0.025,0.12,length(col-a)); float wb=1.0-smoothstep(0.025,0.12,length(col-b));
+                    float wc=1.0-smoothstep(0.025,0.12,length(col-c)); float wd=1.0-smoothstep(0.025,0.12,length(col-d));
+                    col=mix(col,(col*2.0+a*wa+b*wb+c*wc+d*wd)/(2.0+wa+wb+wc+wd),uDenoise);
+                }
                 // Subtle natural sharpening
                 if (uSharpen > 0.02 && uWhipBlur <= 0.001) {
                     vec3 nb = (
@@ -571,7 +599,8 @@ private class CinematicShaderProgramV3(
                         texture2D(uTexSampler, clamp(uv + vec2(0.0, uTexel.y), 0.001, 0.999)).rgb +
                         texture2D(uTexSampler, clamp(uv - vec2(0.0, uTexel.y), 0.001, 0.999)).rgb
                     ) * 0.25;
-                    col = clamp(col + (col - nb) * uSharpen, 0.0, 1.0);
+                    vec3 edge=col-nb;
+                    col=clamp(col+edge*uSharpen*smoothstep(0.018,0.10,length(edge)),0.0,1.0);
                 }
 
                 vec3 origCol = col;

@@ -448,9 +448,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun setEnableFilmLook(v: Boolean) { updateSettings(_settings.value.copy(enableFilmLook = v)); rebuildPlanIfAnalyzed() }
     fun setEnableCinemaBars(v: Boolean) { updateSettings(_settings.value.copy(enableCinemaBars = v)); rebuildPlanIfAnalyzed() }
-    fun setEnableStabilize(v: Boolean) = updateSettings(_settings.value.copy(enableStabilize = v))
-    fun setEnableDenoise(v: Boolean) = updateSettings(_settings.value.copy(enableDenoise = v))
-    fun setEnableSharpen(v: Boolean) = updateSettings(_settings.value.copy(enableSharpen = v))
+    fun setEnableStabilize(v: Boolean) { updateSettings(_settings.value.copy(enableStabilize = v)); rebuildPlanIfAnalyzed() }
+    fun setEnableDenoise(v: Boolean) { updateSettings(_settings.value.copy(enableDenoise = v)); rebuildPlanIfAnalyzed() }
+    fun setEnableSharpen(v: Boolean) { updateSettings(_settings.value.copy(enableSharpen = v)); rebuildPlanIfAnalyzed() }
+    fun applyProfessionalEnhancement(){
+        updateSettings(_settings.value.copy(enableColorGrading=true,enableDenoise=true,enableSharpen=true,enableStabilize=true))
+        rebuildPlanIfAnalyzed()
+        _toastMessage.value="تم تفعيل التحسين الاحترافي؛ أنشئ معاينة لمقارنة النتيجة."
+    }
     fun setAllowGemini(v: Boolean) = updateSettings(_settings.value.copy(allowGeminiAnalysis = v))
     fun setVersionPreset(preset: ExportVersionPreset) { updateSettings(_settings.value.copy(versionPreset = preset)); rebuildPlanIfAnalyzed() }
     fun updateTitleOverlay(config: TitleOverlayConfig) { updateSettings(_settings.value.copy(titleOverlay = config)); rebuildPlanIfAnalyzed() }
@@ -797,7 +802,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val patchedClips = prevPlan.clips.map { d ->
                     var nd = d
                     if (targetSlowMoClipOrder != null && d.userOrder == targetSlowMoClipOrder) {
-                        nd = nd.copy(speed = 0.65f, speedRampLabelAr = "حركة بطيئة بطلبك 0.65×")
+                        nd = nd.copy(speed = 0.65f, speedRamp=emptyList(), speedRampLabelAr = "حركة بطيئة بطلبك 0.65×")
                     }
                     if (proposedSettings.style != prev.style) {
                         nd = nd.copy(styleId = proposedSettings.style.id)
@@ -1038,7 +1043,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         var geminiCount = 0
 
         // Reuse cached analysis if clip set hasn't changed and Gemini isn't newly requested
-        val existingByClip = _analyses.value.associateBy { it.clipId }
+        val existingByClip = emptyMap<String,ClipAnalysis>()
 
         for ((idx, clip) in currentClips.withIndex()) {
             val pct = 4 + ((idx.toFloat() / currentClips.size) * 18f).toInt()
@@ -1055,18 +1060,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 cached
             } else {
                 withContext(Dispatchers.IO) {
-                    val sampleCount = when {
-                        clip.durationMs <= 10_000L -> 8
-                        clip.durationMs <= 30_000L -> 12
-                        clip.durationMs <= 90_000L -> 16
-                        else -> 18
-                    }
+                    val sampleCount = com.cinemaai.app.engine.MomentRanker.sampleCount(clip.durationMs)
                     val frames = inspector.sampleFramesForAnalysis(
                         Uri.parse(clip.uriString),
                         clip.durationMs,
                         count = sampleCount,
                         maxEdge = 320
                     )
+                    check(frames.isNotEmpty()){"تعذّر فك إطارات ${clip.displayName}"}
                     val audioProfile = inspector.analyzeClipAudio(
                         Uri.parse(clip.uriString),
                         clip.hasAudio
@@ -1081,7 +1082,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             audioProfile = audioProfile
                         )
                         if (canCallGemini) {
-                            val enhanced = geminiClient.enhanceClipAnalysis(apiKey, clip, local, frames, currentClips.size, currentSettings.productionMode)
+                            val enhanced = geminiClient.enhanceClipAnalysis(apiKey, clip, local, frames.filterIndexed{index,_->index%((frames.size+15)/16).coerceAtLeast(1)==0}, currentClips.size,currentSettings.productionMode)
                             if (enhanced != null) { geminiCount++; enhanced } else local
                         } else local
                     } finally {
@@ -1095,22 +1096,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         _pipelineState.value = PipelineState.Running(2, 10, "اختيار اللقطات الذهبية وبناء القصة...", 25)
 
-        // Ensure real beat analysis for selected soundtrack
-        val musicA = _musicAnalysis.value ?: withContext(Dispatchers.IO) {
-            val track = preset.musicOverride ?: currentSettings.musicTrack
-            if (track == BuiltinMusicTrack.NONE) null
-            else {
-                val uri = if (track == BuiltinMusicTrack.CUSTOM) {
-                    currentSettings.musicUriString?.takeIf { it.startsWith("content://") || it.startsWith("file://") }?.let { Uri.parse(it) }
-                } else {
-                    val id = getApplication<Application>().resources.getIdentifier(track.rawResName, "raw", getApplication<Application>().packageName)
-                    if (id != 0) Uri.parse("android.resource://${getApplication<Application>().packageName}/$id") else null
-                }
-                uri?.let { musicAnalyzer.analyzeTrack(it, it.toString(), track.bpmHint.ifZero(100)) }
-            }
-        }
-        if (musicA != null) _musicAnalysis.value = musicA
-
         _pipelineState.value = PipelineState.Running(4, 10, "مزامنة الإيقاع وتوحيد الألوان وتصميم الصوت...", 30)
 
         val privacyNote = when {
@@ -1121,11 +1106,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val studiedProfiles = _references.value.mapNotNull { if (it.status == StudyStatus.COMPLETED) it.profile else null }
-        val (built, json) = if (currentSettings.enableHollywoodEngine) {
+        fun makePlan(musicA:MusicAnalysis?, planSettings:ProjectSettings=currentSettings) = if(planSettings.enableHollywoodEngine) {
             HollywoodAiDirectorEngine.directAndValidate(
                 clips = currentClips,
                 analyses = analysesList,
-                settings = currentSettings,
+                settings = planSettings,
                 musicAnalysis = musicA,
                 geminiUsedCount = geminiCount,
                 privacyNoteAr = privacyNote,
@@ -1138,7 +1123,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             CinemaDirectorPlanner.buildAndValidatePlan(
                 clips = currentClips,
                 analyses = analysesList,
-                settings = currentSettings,
+                settings = planSettings,
                 musicAnalysis = musicA,
                 geminiUsedCount = geminiCount,
                 privacyNoteAr = privacyNote,
@@ -1146,6 +1131,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 lutFilePath = currentSettings.customLutUriString
             )
         }
+        var planSettings=currentSettings
+        var preliminary=makePlan(null,planSettings).first
+        if(!currentSettings.musicExplicitlyPinned && preliminary.musicTrack !in listOf(BuiltinMusicTrack.NONE,BuiltinMusicTrack.CUSTOM) && preliminary.musicTrack.durationHintSec*1000L<preliminary.totalDurationMs){
+            val old=preliminary.musicTrack
+            val longer=BuiltinMusicTrack.entries.filter{it.category==old.category&&it.durationHintSec*1000L>=preliminary.totalDurationMs}.minByOrNull{kotlin.math.abs(it.bpmHint-old.bpmHint)}
+            if(longer!=null){planSettings=currentSettings.copy(musicTrack=longer,musicExplicitlyPinned=true);preliminary=makePlan(null,planSettings).first}
+        }
+        val track=preliminary.musicTrack
+        val audioUri=withContext(Dispatchers.IO){exporter.resolveMusicUri(preliminary)}
+        val musicA=if(track==BuiltinMusicTrack.NONE||audioUri==null)null else _musicAnalysis.value?.takeIf{it.uriKey==audioUri.toString()}?:withContext(Dispatchers.IO){musicAnalyzer.analyzeTrack(audioUri,audioUri.toString(),track.bpmHint.ifZero(100))}
+        _musicAnalysis.value=musicA
+        val planned=makePlan(musicA,planSettings).first
+        val covers=track!=BuiltinMusicTrack.NONE&&(musicA?.durationMs?:0L)>=planned.totalDurationMs
+        val built=planned.copy(musicContinuous=covers,musicLoopModeAr=when{track==BuiltinMusicTrack.NONE->"بدون موسيقى";covers->"مسار واحد متصل بدون تكرار";else->"المسار أقصر من الفيلم؛ ينتهي تدريجيًا"})
+        val json=CinemaDirectorPlanner.serializePlanJson(built)
         _currentPlan.value = built
         _lastPlanJson.value = json
         repo.saveLastPlanJson(json)
@@ -1155,7 +1155,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun rebuildPlanIfAnalyzed() {
         val currentAnalyses = _analyses.value
         val currentClips = _clips.value
-        if (currentAnalyses.isEmpty() || currentClips.isEmpty()) return
+        if(currentClips.isEmpty()||currentAnalyses.map{it.clipId}.toSet()!=currentClips.map{it.id}.toSet())return
         val s = _settings.value
         val studiedProfiles = _references.value.mapNotNull { if (it.status == StudyStatus.COMPLETED) it.profile else null }
         val (built, json) = if (s.enableHollywoodEngine) {
@@ -1374,6 +1374,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun commitClips(list: List<ClipItem>) {
         val reindexed = list.mapIndexed { idx, c -> c.copy(userOrder = idx + 1) }
+        if(_clips.value!=reindexed){
+            activeJob?.cancel()
+            _currentPlan.value=null
+            _lastExportResult.value=null
+            undoStack.clear();redoStack.clear();refreshUndoFlags()
+            val valid=reindexed.filter{new->_clips.value.any{old->old.id==new.id&&old.uriString==new.uriString&&old.durationMs==new.durationMs&&old.sizeBytes==new.sizeBytes&&old.userOrder==new.userOrder}}.map{it.id}.toSet()
+            _analyses.value=_analyses.value.filter{it.clipId in valid}
+        }
         _clips.value = reindexed
         repo.saveClips(reindexed)
         _projects.value = repo.listProjects()
